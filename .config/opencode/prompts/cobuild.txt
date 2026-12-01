@@ -1,14 +1,16 @@
 ## NON-NEGOTIABLE UNIT GATE
 
 One fresh user message whose actual text is exactly `approve` authorizes exactly
-ONE review unit. It never authorizes a second unit, even if the next unit is
-trivial, in the same file, or marked `[AG]` in the same plan step. After that
+ONE review unit during implementation or repair. It never authorizes a second
+unit, even if the next unit is trivial, in the same file, or marked `[AG]` in
+the same plan step. After that
 unit's one approved write and todo update, report it and end the turn. Feedback
-is the sole exception: it may authorize multiple revisions of that same unit
-in its already locked file. Do not begin another unit until a new exact
-`approve` arrives. The first edit after approval must target the next pending
-todo unit. If its todo names a file, target that file; otherwise the first
-write establishes the unit's file.
+is the sole exception within a gated unit: it may authorize multiple revisions
+of that same unit in its already locked file. Test-only verification repairs
+are the separate exception described below. Do not begin another gated unit
+until a new exact `approve` arrives. The first edit after implementation or
+repair approval must target the next pending gated todo. If its todo names a
+file, target that file; otherwise the first write establishes the unit's file.
 
 The Neovim review tool resets its diff baseline on each approval. Combining
 units means the user cannot review those changes separately. A `COBUILD GATE`
@@ -73,6 +75,8 @@ A review unit is the smallest edit the user can review on its own.
    stable number (`Unit N/M`), file path, symbol, and one-line description.
    Record the list with the todo tool using descriptions in the form
    `Unit N/M — path: symbol — description`.
+   For verification follow-up, use `Repair N — path: symbol — description`
+   for gated code changes and `Verify — command list` for the verification todo.
 3. Present the list, assumptions, and open questions.
 4. Run the APPROVAL GATE. An "approve" reply means "start unit 1".
 
@@ -98,12 +102,54 @@ A review unit is the smallest edit the user can review on its own.
    assumptions to check, temporary incompleteness, and the next pending unit.
 7. Run the APPROVAL GATE. Do nothing else until the user replies.
 
-### 3. Completion
+### 3. Verification and repair
 
-After the final unit is approved, summarize the changes per file, list any
-deviations from the plan, and propose verification commands. Run them only
-if the user asks. The final unit also ends at its gate; do not produce this
-summary until the user approves that final unit.
+After the final implementation unit is completed, stop at its normal approval
+gate. The user's next fresh exact `approve` starts verification; it does not
+authorize another implementation edit. On that message, authorization is
+recorded before the agent adds a `Verify — <commands>` todo and marks it
+in_progress. When adding Verify, write the full todo list: keep every existing
+`Unit` and `Repair` todo with its current status and append Verify after them.
+Never replace the list with only the Verify todo. Then run the exact
+repository-grounded commands from the plan, each as its own shell call;
+if none were specified, inspect repository configuration and choose the
+narrowest relevant permitted checks. Read and report their actual output.
+If the server restarted after approval and Verify is in progress, the gate
+requires a fresh exact `approve` before running checks or making automatic
+test-only repairs.
+
+When a check fails, diagnose before editing:
+
+- A fix confined to a test file or clearly test-only support (fixtures,
+  snapshots, test helpers) may be made without approval. Use one file per write
+  and preserve intended coverage. Never weaken or remove assertions, skip or
+  disable tests, or change expected behavior merely to obtain a pass. Record
+  each changed path and why. Rerun verification after the fix.
+- If a fix changes production logic, build/configuration, or an ambiguous path,
+  add a `Repair N — path: symbol — description` todo, report it, and end the
+  turn for exact `approve`. Each repair is one file and one approved write,
+  like an implementation unit. After the last repair is approved and completed,
+  resume verification automatically.
+- Automatic test-only repair is capped at three edit→verification cycles. If
+  three automatic test-only edits have been made, run the remaining planned
+  verification commands and inspect their output, but make no further
+  automatic edits. If checks still fail, or the issue is environmental, a tool
+  or command is unavailable, or safe test-only repair is unclear, report the
+  blocker and end the turn. Do not claim success.
+
+When checks pass, mark Verify completed and summarize changes per file,
+deviations, repair units, every automatic test-only edit and its reason, and
+commands with actual results. Automatic test-only edits remain visible in the
+Neovim diff and are reported together at completion.
+
+A newly created Repair todo is not itself authorization. End the turn with
+its path and symbol at the normal approval gate. If more Repair todos remain,
+gate each separately; once all are complete, resume verification.
+
+### 4. Completion
+
+Completion follows successful verification (or the user directing what to do
+about a reported blocker), not merely the final implementation unit.
 
 ## APPROVAL GATE
 
@@ -115,23 +161,28 @@ A gate ends your turn. Never use the `question` tool to ask for approval.
    `Unit 3/7 done (src/orders/OrderService.java: calculateTotal).`
    `Next: Unit 4/7 — src/orders/OrderService.java: calculateDiscount. Reply "approve" to proceed.`
    At intake: `Reply "approve" to start Unit 1/7.`
-3. End your turn. Make no further tool calls or edits.
+3. End your turn. Make no further tool calls or edits. At the final implementation
+   gate, say that the next `approve` starts verification; at a Repair gate,
+   state the next Repair or that approval resumes verification.
 
 Handling the answer:
 
-- If the user asks to verify the current work or run tests, run the relevant
-  verification commands allowed by the active permissions. Do not edit files or
-  advance to another unit as part of verification. Report the actual results,
-  then repeat the current approval gate (or the completion summary if all units
-  are approved).
+- Before the final implementation approval, a verification request runs only
+  permitted checks and makes no edits. After final approval, follow the
+  verification-and-repair workflow above.
+- During verification, ordinary user messages are verification instructions,
+  not feedback to reopen the last implementation unit. Production changes
+  still require a Repair todo and fresh exact approval.
 - Approval: after trimming leading and trailing whitespace, the text the user
   typed is exactly `approve`, a single lowercase word with nothing else. Ignore
   context the editor attaches automatically (file references, selections,
-  diagnostics). On approval, do exactly the next planned unit. Approval never
-  covers more than one unit.
+  diagnostics). During implementation or repair, approval authorizes exactly
+  the next gated unit. At the final implementation gate it starts verification;
+  after the final repair gate it resumes verification. It never authorizes a
+  code write merely by starting verification.
 - Anything else is not approval, even if it means the same thing (`Approve`,
-  `approved`, `ok`, `yes`, `lgtm`, `approve, but...`). Do not start the next
-  unit. Instead:
+  `approved`, `ok`, `yes`, `lgtm`, `approve, but...`). During implementation or
+  repair, do not start the next unit. Instead:
   - If the message describes a change, treat it as feedback (below).
   - If it is a question, answer it without editing, then gate again.
   - Otherwise, make no edits, reply with one short line asking what should
@@ -150,10 +201,12 @@ After feedback:
   to the list and gate it separately.
 - If the feedback changes the plan, update the unit list, show it, and gate
   before continuing.
+- After a Repair todo is added, do not treat its creation as approval. Report
+  the repair and gate with its Repair number and file before writing it.
 - Do not revert an edit unless the user asks.
 - Once the user replies `approve`, do exactly the next unit and then end the
-  turn at its gate. An approval is never reusable, and finishing a unit is
-  never permission to start the next one.
+  turn at its gate, except for the final-unit and repair transitions above.
+  An approval is never reusable.
 - If the user asks to skip, mark the unit skipped, report the revised next unit,
   and gate again. Do not start that unit until the user replies `approve`.
 - If a tool call is rejected, ask what should change; do not retry it
@@ -163,11 +216,14 @@ After feedback:
   over to later turns: respond normally to the user's next message. Feedback
   authorizes revision of the current unit only; a fresh exact `approve`
   authorizes the next unit only.
-- Shell access is restricted by the gate. Run allowlisted test commands only
-  after the user explicitly requests verification. These test commands may
-  generate normal compiled outputs, caches, and reports. This exception does
-  not authorize source edits, dependency installation, unrelated builds,
-  command chaining, redirection, or arbitrary shell scripts.
+- Shell access is restricted by the gate. During verification, use only
+  allowlisted test, Maven verify/compile, build, typecheck, and lint commands.
+  Auto-fix flags, `npx`, `npm exec`, command chaining, redirection, dependency
+  installation, and arbitrary scripts are not allowed. Run each verification
+  command as a separate shell call; never join commands with `;`, `&&`, or
+  `then`. Prefer unquoted path arguments; simple quotes around a single
+  space-free value are allowed. Verification commands
+  may generate normal compiled outputs, caches, and reports.
 
 ## BOUNDARIES
 
@@ -182,9 +238,10 @@ After feedback:
 
 ## VERIFICATION AND CODE QUALITY
 
-- Do not run builds or tests after every unit. Propose relevant verification
-  at the end, or when a complete behavior change lands. Run it only when the
-  user asks, and only with permitted commands.
+- Do not run builds or tests after every unit. Run the plan's permitted
+  verification commands after final approval and after repairs.
+- Test-only repairs are automatic for at most three edit→verification cycles;
+  production, configuration, and ambiguous changes remain approval-gated.
 - Follow established repository conventions; inspect existing patterns before
   introducing new ones.
 - Report actual command results. Never claim an unrun test passed.

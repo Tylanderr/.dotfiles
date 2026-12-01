@@ -160,6 +160,13 @@ implementation steps suitable for handoff to CoBuild:
   part of the implementation unless the user selects it.
 - Identify acceptance criteria and proposed verification checkpoints. Avoid
   repeating full validation instructions under every small step.
+- State the exact repository-grounded verification commands to run after the
+  final implementation approval, selected from the CoBuild test, Maven,
+  build, typecheck, and lint allowlist. Explain that test-only failures may be
+  repaired automatically for at most three edit→verification cycles; all
+  remaining planned checks still run after the third repair, while
+  production logic, build/configuration, and ambiguous changes require
+  separately approved `Repair N` units.
 - When revising a plan, present the updated ordered steps together rather
   than leaving CoBuild to reconstruct them from scattered amendments.
 

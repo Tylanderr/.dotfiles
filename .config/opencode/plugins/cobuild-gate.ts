@@ -1,6 +1,6 @@
 import path from "node:path"
 
-type Todo = { id?: string; content: string; status: string }
+type Todo = { id?: string; content: string; status: string; priority?: string }
 type Unit = {
   id: string
   label: string
@@ -8,6 +8,7 @@ type Unit = {
   position: number
   file?: string
   open: boolean
+  approved: boolean
   writes: number
   feedbackRevision: boolean
 }
@@ -16,6 +17,11 @@ type SessionGate = {
   approvalAvailable: boolean
   verificationRequested: boolean
   feedbackRevisionAvailable: boolean
+  verifyActive: boolean
+  verifyAuthorized: boolean
+  verifyCycles: number
+  verifyDirty: boolean
+  verificationTestEdits: Set<string>
   todoLoadFailed: boolean
   todos: Todo[]
   unit?: Unit
@@ -30,6 +36,11 @@ function gate(sessionID: string): SessionGate {
       approvalAvailable: false,
       verificationRequested: false,
       feedbackRevisionAvailable: false,
+      verifyActive: false,
+      verifyAuthorized: false,
+      verifyCycles: 0,
+      verifyDirty: false,
+      verificationTestEdits: new Set(),
       todoLoadFailed: false,
       todos: [],
     }
@@ -47,8 +58,8 @@ function repositoryPath(file: unknown, directory: string, worktree: string): str
 }
 
 function makeUnit(todo: Todo, position: number, worktree: string): Unit {
-  const label = todo.content.match(/\bUnit \d+\/\d+\b/)?.[0] ?? todo.content
-  const file = todo.content.match(/\bUnit \d+\/\d+\s+—\s+(.+?):\s+/)?.[1]
+  const label = todo.content.match(/\b(?:Unit \d+\/\d+|Repair \d+)\b/)?.[0] ?? todo.content
+  const file = todo.content.match(/\b(?:Unit \d+\/\d+|Repair \d+)\s+—\s+(.+?):\s+/)?.[1]
   return {
     id: todo.id ?? todo.content,
     label,
@@ -56,27 +67,91 @@ function makeUnit(todo: Todo, position: number, worktree: string): Unit {
     position,
     file: file ? repositoryPath(file.trim(), worktree, worktree) : undefined,
     open: true,
+    approved: false,
     writes: 0,
     feedbackRevision: false,
   }
 }
 
+function isUnit(todo: Todo): boolean {
+  return /^Unit \d+\/\d+ — /.test(todo.content)
+}
+
+function isRepair(todo: Todo): boolean {
+  return /^Repair \d+ — /.test(todo.content)
+}
+
+function isGated(todo: Todo): boolean {
+  return isUnit(todo) || isRepair(todo)
+}
+
+function isVerify(todo: Todo): boolean {
+  return /^Verify — /.test(todo.content)
+}
+
+function isClosed(todo: Todo): boolean {
+  return todo.status === "completed" || todo.status === "cancelled"
+}
+
+function gatedLabel(todo: Todo): string | undefined {
+  return todo.content.match(/^(Unit \d+\/\d+|Repair \d+) — /)?.[1]
+}
+
+// Re-insert gated todos that a todowrite silently dropped (for example when
+// the agent writes only a Verify todo). Units are restored only when the new
+// list contains no Unit todos at all, so a deliberate re-plan with renumbered
+// units is not duplicated. Repairs are restored by label whenever missing, so
+// pending repairs cannot be skipped by omitting them.
+function restoreDroppedGated(previous: Todo[], next: Todo[]): Todo[] {
+  const nextLabels = new Set(next.map(gatedLabel).filter(Boolean))
+  const nextHasUnits = next.some(isUnit)
+  const missing = previous.filter((todo) => {
+    const label = gatedLabel(todo)
+    if (!label || nextLabels.has(label)) return false
+    return isRepair(todo) || (isUnit(todo) && !nextHasUnits)
+  })
+  if (missing.length === 0) return next
+  const restored = missing.map((todo) => ({ content: todo.content, status: todo.status, priority: todo.priority ?? "high" }))
+  const verifyIndex = next.findIndex(isVerify)
+  if (verifyIndex < 0) return [...next, ...restored]
+  return [...next.slice(0, verifyIndex), ...restored, ...next.slice(verifyIndex)]
+}
+
+function phase(todos: Todo[]): "none" | "implement" | "repair" | "ready" | "verify" | "done" {
+  const units = todos.filter(isUnit)
+  const verify = todos.find(isVerify)
+  // A Verify todo without Units (e.g. units dropped from the list) still
+  // defines the verification phase rather than disabling the gate state.
+  if (units.length === 0 && !verify) return "none"
+  if (units.some((todo) => !isClosed(todo))) return "implement"
+  const repairs = todos.filter(isRepair)
+  if (repairs.some((todo) => !isClosed(todo))) return "repair"
+  if (!verify) return "ready"
+  return verify.status === "completed" ? "done" : verify.status === "in_progress" ? "verify" : "ready"
+}
+
 function nextTodoUnit(state: SessionGate, worktree: string): Unit | undefined {
-  const position = state.todos.findIndex((item) => item.status !== "completed" && item.status !== "cancelled")
+  const position = state.todos.findIndex((todo) => isGated(todo) && !isClosed(todo))
   const todo = state.todos[position]
   if (!todo) return undefined
-  return makeUnit(todo, position, worktree)
+  const unit = makeUnit(todo, position, worktree)
+  unit.approved = todo.status === "in_progress" || todo.status === "completed"
+  return unit
 }
 
 function feedbackTodoUnit(state: SessionGate, worktree: string): Unit | undefined {
-  let position = state.todos.findIndex((item) => item.status === "in_progress")
+  let position = state.todos.findIndex((todo) => isGated(todo) && todo.status === "in_progress")
   if (position < 0) {
     for (let index = 0; index < state.todos.length; index += 1) {
-      if (state.todos[index]?.status === "completed") position = index
+      const todo = state.todos[index]
+      if (todo && isGated(todo) && todo.status === "completed") position = index
     }
   }
   const todo = state.todos[position]
-  return todo ? makeUnit(todo, position, worktree) : undefined
+  if (!todo) return undefined
+  const unit = makeUnit(todo, position, worktree)
+  unit.approved = todo.status === "in_progress" || todo.status === "completed"
+  return unit
 }
 
 function isUnitComplete(todos: unknown, unit: Unit): boolean {
@@ -108,7 +183,7 @@ async function refreshTodos(state: SessionGate, client: any, sessionID: string, 
   const response = await client.session.todo({ path: { id: sessionID } })
   if (response.error) throw new Error("could not reload the session todo list")
   if (!Array.isArray(response.data)) throw new Error("session todo response was not a list")
-  state.todos = response.data.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status }))
+  state.todos = response.data.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
 }
 
 function patchPaths(patchText: unknown): string[] {
@@ -123,15 +198,70 @@ function patchPaths(patchText: unknown): string[] {
   return paths
 }
 
-function safeShellCommand(command: unknown, verificationRequested: boolean): boolean {
+function safeShellCommand(command: unknown, verificationAllowed: boolean): boolean {
   if (typeof command !== "string" || /[;|<>`\n\r]|&&|\|\||\$\(|\$\{|\(\s*\)/.test(command)) return false
   const value = command.trim()
   if (/^(pwd|ls|file|stat|wc)(\s|$)/.test(value)) return true
   if (/^rg\s/.test(value) && !/--pre(?:=|\s|$)/.test(value)) return true
   if (/^git\s+(status|diff|log|show|branch --show-current|rev-parse --show-toplevel|rev-parse --verify -q HEAD)(\s|$)/.test(value)) {
-    return !/--(?:output|ext-diff|textconv)(?:=|\s|$)/.test(value)
+    return !/--(?:output|ext-diff|textconv)(?:=|\s|$)|(?:^|\s)(?:-c|--config-env)(?:=|\s|$)/.test(value)
   }
-  return verificationRequested && /^(mvn test|mvn -Dtest=[^\s]+ test|npm test)(\s|$)/.test(value)
+  if (!verificationAllowed || /(?:--fix|--write|spotless:apply|\bnpx\b|\bnpm exec\b|\bapply\b|skipTests|skipITs|maven\.test\.skip|--?skip(?:-tests)?(?:\b|=)|--passWithNoTests|(?:^|\s)(?:-u|--update-?snapshots?|--bless|--approve)(?:\s|=|$))|(?:^|\s)-D[^\s]*(?:skip|test\.skip|checkstyle\.skip)[^\s]*(?:\s|$)/i.test(unquote(value))) return false
+  return verificationCommandPattern.test(value)
+}
+
+function testOnlyPath(file: string): boolean {
+  const normalized = file.replace(/\\/g, "/")
+  const parts = normalized.split("/")
+  const lowerParts = parts.map((part) => part.toLowerCase())
+  const name = parts.at(-1) ?? ""
+  const lowerName = name.toLowerCase()
+  const configFile = /^(?:pom\.xml|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|package\.json|package-lock(?:\.json)?|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|poetry\.lock|pipfile\.lock|tsconfig[^/]*\.json|[^/]+\.config\.[^/]+|pytest\.ini|pyproject\.toml|setup\.cfg|cargo\.toml|go\.(?:mod|sum))$/.test(lowerName)
+  const configPath = lowerParts.some((part) => part === "config" || part === "configs")
+  if (configFile || configPath || /\.(?:properties|ya?ml|toml|ini|conf|gradle)$/.test(lowerName) || /^(?:application|logback|logging)[.-]/.test(lowerName)) return false
+  if (lowerParts.some((part) => part === "main" || part === "production" || part === "prod")) return false
+  const testDirectories = new Set(["test", "tests", "__tests__", "spec", "specs", "testdata", "test-support", "test-utils", "testing", "__mocks__", "__snapshots__", "fixtures", "snapshots"])
+  if (lowerParts.some((part) => testDirectories.has(part))) return true
+  return /(?:Test|Tests)\.(?:java|kt)$/.test(name) || /IT\.java$/.test(name) ||
+    /Spec\.(?:kt|groovy|scala)$/.test(name) || /_test\.go$/i.test(name) ||
+    /^test_.*\.py$/i.test(name) || /_test\.py$/i.test(name) || lowerName === "conftest.py" ||
+    /\.(?:test|spec)\.[^.]+$/i.test(name) || /\.snap$/i.test(name)
+}
+
+function deletesFile(tool: string, args: any): boolean {
+  return (tool === "apply_patch" && typeof args?.patchText === "string" && /^\*\*\* Delete File:/m.test(args.patchText)) ||
+    (tool === "write" && typeof args?.content === "string" && args.content.length === 0) ||
+    (tool === "edit" && typeof args?.newString === "string" && args.newString.length === 0)
+}
+
+// Argument values may be bare or wrapped in single/double quotes. Quoted text
+// uses the same safe character class as bare text (no whitespace, `$`, or
+// backticks), so quoting cannot introduce expansion or extra arguments.
+const safeValue = String.raw`[\w./,:@#+*-]+`
+const safeToken = String.raw`[\w./,:@#+*=-]+`
+const quoted = (body: string) => String.raw`(?:${body}|'${body}'|"${body}")`
+const verificationTool = String.raw`(?:(?:mvn|\.\/mvnw) (?:-Dtest=[\w.*#-]+ )?test|(?:mvn|\.\/mvnw) (?:verify|compile|test-compile|checkstyle:check)|npm test|npm run (?:test|build|lint|typecheck)|pnpm (?:test|build|lint|typecheck)|yarn (?:test|build|lint|typecheck)|bun test|bun run (?:test|build|lint|typecheck)|pytest|python -m pytest|cargo (?:test|build|check|clippy)|go (?:test|build|vet)|gradle (?:test|build)|\.\/gradlew (?:test|build)|tsc --noEmit|eslint|ruff check|mypy)`
+const verificationArgument = String.raw`(?:--|--?[A-Za-z][\w-]*(?:=${quoted(safeValue)})?|${quoted(safeToken)})`
+const verificationCommandPattern = new RegExp(String.raw`^${verificationTool}(?:\s+${verificationArgument})*$`)
+
+// Remove quote characters so denylist checks see `'--fix'` as `--fix`.
+function unquote(value: string): string {
+  return value.replace(/['"]/g, "")
+}
+
+function isVerificationCommand(command: unknown): boolean {
+  if (typeof command !== "string") return false
+  return verificationCommandPattern.test(command.trim())
+}
+
+function safeVerificationCommand(command: unknown): boolean {
+  if (typeof command !== "string") return false
+  const value = command.trim()
+  const plain = unquote(value)
+  if (/(?:^|\s)(?:publish|deploy|release|install|clean|package|sign|upload|push|apply|--fix|--write|-u|--update|--bless|--approve|npx|npm exec)(?:\s|$)/i.test(plain)) return false
+  if (/(?:^|\s)-w(?:\s|$)|--noEmit(?:=|\s+)false|\bnoEmit\s*=\s*false/i.test(plain)) return false
+  if (/(?:^|\s)-D[^\s]*(?:skip|checkstyle\.skip)[^\s]*(?:\s|$)/i.test(plain)) return false
+  return isVerificationCommand(value)
 }
 
 function mutatingPaths(tool: string, args: any, directory: string, worktree: string): string[] | undefined {
@@ -153,6 +283,8 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     if (input.agent !== "cobuild") {
       state.approvalAvailable = false
       state.feedbackRevisionAvailable = false
+      state.verifyActive = false
+      state.verifyAuthorized = false
       return
     }
 
@@ -163,13 +295,36 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     if (userText === "approve") {
       state.approvalAvailable = false
       state.feedbackRevisionAvailable = false
-      state.verificationRequested = false
-      state.unit = undefined
       state.todoLoadFailed = false
       try {
         await refreshTodos(state, client, input.sessionID, true)
-        state.unit = nextTodoUnit(state, worktree)
-        state.approvalAvailable = true
+        const currentPhase = phase(state.todos)
+        if (currentPhase === "implement" || currentPhase === "repair") {
+          const next = nextTodoUnit(state, worktree)
+          if (next) {
+            if (currentPhase === "repair" && !isRepair({ id: next.id, content: next.content, status: "pending" })) return
+            next.approved = true
+            state.unit = next
+            state.approvalAvailable = true
+            state.verificationRequested = false
+          }
+        } else if (currentPhase === "ready" || currentPhase === "verify") {
+          const completedRepair = currentPhase === "verify" && state.unit &&
+            isRepair({ id: state.unit.id, content: state.unit.content, status: "completed" }) && !state.unit.open
+          if (currentPhase === "ready" || completedRepair) {
+            state.verifyCycles = 0
+            state.verifyDirty = false
+          }
+          state.unit = undefined
+          state.verifyActive = true
+          state.verifyAuthorized = true
+          state.verificationRequested = true
+        } else {
+          state.unit = undefined
+          state.verifyActive = false
+          state.verifyAuthorized = false
+          state.verificationRequested = false
+        }
       } catch {
         state.todoLoadFailed = true
       }
@@ -183,7 +338,17 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     } catch {
       state.todoLoadFailed = true
     }
-    state.verificationRequested = /\b(test|tests|testing|verify|verification|validate|validation)\b/i.test(userText)
+    state.verificationRequested = /\b(test|tests|testing|verify|verification|validate|validation|build|compile|lint|typecheck)\b/i.test(userText)
+    if (phase(state.todos) === "verify" || (phase(state.todos) === "ready" && state.verifyActive)) {
+      state.verifyActive = state.verifyAuthorized
+      state.verificationRequested = state.verifyAuthorized || state.verificationRequested
+      return
+    }
+    if (phase(state.todos) === "repair" && (!state.unit || !state.unit.open || !isRepair({ id: state.unit.id, content: state.unit.content, status: "in_progress" }))) {
+      state.unit = undefined
+      state.feedbackRevisionAvailable = false
+      return
+    }
     if (!state.unit || !state.unit.open) {
       state.unit = feedbackTodoUnit(state, worktree)
     }
@@ -199,7 +364,13 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     if (event.type !== "todo.updated") return
     const state = sessions.get(event.properties.sessionID)
     if (!state || state.agent !== "cobuild") return
-    state.todos = event.properties.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status }))
+    state.todos = event.properties.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
+    if (phase(state.todos) === "verify" && state.verifyAuthorized) state.verifyActive = true
+    if (phase(state.todos) === "repair" || phase(state.todos) === "done") {
+      state.verifyActive = false
+      state.verifyAuthorized = false
+      state.verificationRequested = false
+    }
   },
 
   "tool.execute.before": async (input: any, output: any) => {
@@ -210,25 +381,71 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     if (readOnly.has(input.tool)) return
 
     if (input.tool === "todowrite") {
+      if (Array.isArray(output.args?.todos)) {
+        if (state.todos.length === 0) {
+          try {
+            await refreshTodos(state, client, input.sessionID)
+          } catch {
+            // Without the previous list there is nothing to restore.
+          }
+        }
+        const restored = restoreDroppedGated(state.todos, output.args.todos as Todo[])
+        if (restored !== output.args.todos) output.args.todos.splice(0, output.args.todos.length, ...restored)
+      }
       if (state.unit && Array.isArray(output.args?.todos)) {
         const currentIndex = todoPosition(output.args.todos, state.unit)
         if (currentIndex >= 0) {
           for (let index = currentIndex + 1; index < output.args.todos.length; index += 1) {
             const todo = output.args.todos[index]
-            if (todo.status !== "cancelled") todo.status = "pending"
+            if (isGated(todo) && todo.status !== "cancelled") todo.status = "pending"
           }
         }
       }
       if (Array.isArray(output.args?.todos)) {
-        state.todos = output.args.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status }))
+        const todos = output.args.todos as Todo[]
+        const verify = todos.find(isVerify)
+        const existingVerify = state.todos.find(isVerify)
+        if (verify?.status === "in_progress" && existingVerify?.status === "completed") {
+          throw new Error("a completed Verify todo cannot be reopened; report the new verification request instead")
+        }
+        if (verify?.status === "in_progress" && existingVerify?.status !== "in_progress" && !state.verifyAuthorized) {
+          throw new Error('a fresh exact "approve" is required before starting verification')
+        }
+        state.todos = todos.map((todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
+        if (phase(state.todos) === "repair") {
+          state.verifyActive = false
+          state.verifyAuthorized = false
+          state.verificationRequested = false
+        }
+        if (phase(state.todos) === "verify" && state.verifyAuthorized) state.verifyActive = true
+        if (phase(state.todos) === "ready" && verify) {
+          state.verifyActive = false
+          state.verificationRequested = false
+          state.verifyAuthorized = false
+        }
+        if (phase(state.todos) === "done") {
+          state.verifyActive = false
+          state.verifyAuthorized = false
+          state.verificationRequested = false
+        }
       }
       return
     }
 
     try {
       if (input.tool === "bash") {
-        if (safeShellCommand(output.args?.command, state.verificationRequested)) return
-        throw new Error("shell command is outside the read-only/verification allowlist")
+        const verificationPhase = phase(state.todos) === "verify" || (phase(state.todos) === "ready" && state.verifyActive)
+        const verificationAllowed = state.verifyAuthorized && verificationPhase
+        const preapprovalCheck = state.verificationRequested && !verificationPhase
+        const command = output.args?.command
+        if (safeShellCommand(command, false)) return
+        if (!verificationAllowed && !preapprovalCheck && isVerificationCommand(command)) {
+          throw new Error(`verification is not active (phase: ${phase(state.todos)}, authorized: ${state.verifyAuthorized}); a fresh exact "approve" at the final gate starts it`)
+        }
+        if (verificationAllowed && verificationPhase && !safeVerificationCommand(command)) throw new Error("verification command or arguments are outside the strict verification allowlist")
+        if (!safeShellCommand(command, verificationAllowed || preapprovalCheck)) throw new Error("shell command is outside the read-only/verification allowlist")
+        if (verificationAllowed && verificationPhase && state.verifyDirty && isVerificationCommand(output.args?.command)) state.verifyDirty = false
+        return
       }
 
       const approvedThisTurn = state.approvalAvailable
@@ -238,6 +455,19 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       const paths = mutatingPaths(input.tool, output.args, directory, worktree)
       if (!paths) throw new Error("could not resolve all write paths inside the repository")
       if (paths.length !== 1) throw new Error("one review unit may change exactly one file")
+      const currentPhase = phase(state.todos)
+      if (currentPhase === "verify" || (currentPhase === "ready" && state.verifyActive)) {
+        if (!state.verifyAuthorized) throw new Error('a fresh exact "approve" is required before automatic verification repairs')
+        if (input.tool !== "edit" && input.tool !== "write" && input.tool !== "apply_patch") throw new Error("only edit, write, or apply_patch may make an automatic test-only repair")
+        if (deletesFile(input.tool, output.args)) throw new Error("automatic verification repairs may not delete files; create an approved Repair todo")
+        if (!paths.every(testOnlyPath)) throw new Error("production/config/ambiguous change: add a Repair N — path: symbol — description todo, report, and end the turn at the approval gate")
+        if (state.verifyCycles >= 3) throw new Error("automatic test-repair cap reached; report remaining failures and end the turn")
+        if (state.verifyDirty) throw new Error("rerun verification and inspect its output before another automatic test-only repair")
+        state.verifyCycles += 1
+        state.verifyDirty = true
+        for (const file of paths) state.verificationTestEdits.add(file)
+        return
+      }
 
       if (!state.unit) {
         if (!approvedThisTurn) throw new Error('no unused exact "approve" authorizes a write')
@@ -253,7 +483,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
 
       if (!state.unit.file) state.unit.file = paths[0]
       if (paths[0] !== state.unit.file) throw new Error(`only ${state.unit.file} is allowed for ${state.unit.label}`)
-      if (!approvedThisTurn && !state.feedbackRevisionAvailable && state.unit.writes === 0) {
+      if (!approvedThisTurn && !state.unit.approved && !state.feedbackRevisionAvailable && state.unit.writes === 0) {
         throw new Error('a fresh exact "approve" or feedback message is required before writing')
       }
 
@@ -261,6 +491,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         throw new Error("this approval already authorized its one write; complete the todo and end this turn")
       }
       state.unit.writes += 1
+      state.unit.approved = false
       if (!state.unit.feedbackRevision) state.feedbackRevisionAvailable = false
     } catch (error) {
       throw new Error(`COBUILD GATE: ${error instanceof Error ? error.message : String(error)}. End this turn. A new exact "approve" or feedback message may retry.`)
@@ -269,13 +500,48 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
 
   "tool.execute.after": async (input: any, output: any) => {
     const state = gate(input.sessionID)
-    if (state.agent !== "cobuild" || !state.unit) return
+    if (state.agent !== "cobuild") return
 
     if (input.tool === "todowrite" && Array.isArray(input.args?.todos)) {
-      state.todos = input.args.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status }))
+      state.todos = input.args.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
+      const verify = state.todos.find(isVerify)
+      if (verify?.status === "completed") {
+        const files = [...state.verificationTestEdits].sort()
+        output.output += `\n\nCOBUILD VERIFICATION: Verify completed. Automatic test-only edits: ${files.length ? files.join(", ") : "none"}. Include each file and its reason in the final summary.`
+        state.verifyActive = false
+        state.verifyAuthorized = false
+        state.verificationRequested = false
+        state.verifyCycles = 0
+        state.verifyDirty = false
+        state.verificationTestEdits.clear()
+      } else if (phase(state.todos) === "verify") {
+        state.verifyActive = state.verifyAuthorized
+      } else if (phase(state.todos) === "repair") {
+        state.verifyActive = false
+        state.verifyAuthorized = false
+        state.verificationRequested = false
+      } else if (phase(state.todos) === "ready" && verify) {
+        state.verifyActive = false
+        state.verificationRequested = false
+        state.verifyAuthorized = false
+      }
+    }
+
+    if (input.tool === "edit" || input.tool === "write" || input.tool === "apply_patch") {
+      const paths = mutatingPaths(input.tool, input.args, directory, worktree) ?? []
+      if ((phase(state.todos) === "verify" || (phase(state.todos) === "ready" && state.verifyActive)) && paths.every(testOnlyPath)) {
+        output.output += `\n\nCOBUILD VERIFICATION: Automatic test-only repair in ${paths.join(", ")} (verification cycle ${state.verifyCycles}/3). Re-run relevant verification and inspect the output.`
+        return
+      }
+    }
+
+    if (!state.unit) return
+
+    if (input.tool === "todowrite" && Array.isArray(input.args?.todos)) {
       if (isUnitComplete(input.args.todos, state.unit)) {
         state.unit.open = false
         state.unit.feedbackRevision = false
+        state.unit.approved = false
       }
     }
     if (["edit", "write", "apply_patch"].includes(input.tool)) {
