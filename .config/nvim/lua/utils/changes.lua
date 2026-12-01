@@ -789,10 +789,13 @@ local function create_review(tabpage, win, opts)
   for _, setting in ipairs(review_window_settings) do
     local name, value = setting[1], setting[2]
     review.saved_window_options[name] = vim.wo[win][name]
-    vim.wo[win][name] = value
   end
   reviews[tabpage] = review
   api.nvim_win_set_buf(win, buf)
+  for _, setting in ipairs(review_window_settings) do
+    local name, value = setting[1], setting[2]
+    vim.wo[win][name] = value
+  end
 
   set_common_keymaps(review, buf)
   map(buf, "]c", function() jump_hunk(review, 1) end, "Next hunk")
