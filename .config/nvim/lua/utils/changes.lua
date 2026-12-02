@@ -708,14 +708,12 @@ end
 
 local function reset_unit_state(review)
   review.snapshots = {}
-  review.latest_edit_path = nil
   review.resume_bookmark = nil
 end
 
 refresh = function(review)
   local selected = review.files[review.index or 0]
   local selected_path = (review.resume_bookmark and review.resume_bookmark.selected_path)
-    or review.latest_edit_path
     or (selected and selected.path)
   local cwd = vim.fn.getcwd()
   local source = api.nvim_buf_is_valid(review.previous_buf) and api.nvim_buf_get_name(review.previous_buf) or ""
@@ -901,7 +899,6 @@ local function update_review_for_file(review, changed_path)
   if previous_text == current_text then return end
 
   review.snapshots[path] = current_text
-  review.latest_edit_path = path
   refresh(review)
 end
 
