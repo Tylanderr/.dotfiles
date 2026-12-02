@@ -172,11 +172,10 @@ implementation steps suitable for handoff to CoBuild:
 - State the exact repository-grounded verification commands to run after the
   final implementation approval, selected from the CoBuild test, Maven,
   build, typecheck, and lint allowlist. Explain that test-only failures may be
-  repaired automatically for at most three edit→verification cycles; all
-  remaining planned checks still run after the third repair, while
-  production logic, build/configuration, and ambiguous changes require
-  separately approved `Repair N` units (each one atomic fix of up to three
-  files).
+  repaired automatically without a total cycle limit, with verification rerun
+  and inspected between repairs, while production logic, build/configuration,
+  and ambiguous changes require separately approved `Repair N` units (each one
+  atomic fix of up to three files).
 - When revising a plan, present the updated ordered steps together rather
   than leaving CoBuild to reconstruct them from scattered amendments.
 

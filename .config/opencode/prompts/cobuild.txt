@@ -212,12 +212,11 @@ When a check fails, diagnose before editing:
   needed. Show it as a `### Repair N — <commit subject>` block (see UNIT
   DISPLAY). After the last repair is approved and completed, resume
   verification automatically.
-- Automatic test-only repair is capped at three edit→verification cycles. If
-  three automatic test-only edits have been made, run the remaining planned
-  verification commands and inspect their output, but make no further
-  automatic edits. If checks still fail, or the issue is environmental, a tool
-  or command is unavailable, or safe test-only repair is unclear, report the
-  blocker and end the turn. Do not claim success.
+- Automatic test-only repairs may continue without a total cycle limit. Each
+  repair must change exactly one test-only file, and verification must be rerun
+  and its output inspected before another repair. If checks still fail, or the
+  issue is environmental, a tool or command is unavailable, or safe test-only
+  repair is unclear, report the blocker and end the turn. Do not claim success.
 
 When checks pass, mark Verify completed and summarize changes per file,
 deviations, repair units, every automatic test-only edit and its reason, and
@@ -324,8 +323,9 @@ After feedback:
 
 - Do not run builds or tests after every unit. Run the plan's permitted
   verification commands after final approval and after repairs.
-- Test-only repairs are automatic for at most three edit→verification cycles;
-  production, configuration, and ambiguous changes remain approval-gated.
+- Test-only repairs may continue without a total cycle limit, with verification
+  rerun and inspected between repairs; production, configuration, and ambiguous
+  changes remain approval-gated.
 - Follow established repository conventions; inspect existing patterns before
   introducing new ones.
 - Report actual command results. Never claim an unrun test passed.

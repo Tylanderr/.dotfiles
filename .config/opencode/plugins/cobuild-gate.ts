@@ -24,7 +24,6 @@ type SessionGate = {
   feedbackRevisionAvailable: boolean
   verifyActive: boolean
   verifyAuthorized: boolean
-  verifyCycles: number
   verifyDirty: boolean
   verificationTestEdits: Set<string>
   todoLoadFailed: boolean
@@ -43,7 +42,6 @@ function gate(sessionID: string): SessionGate {
       feedbackRevisionAvailable: false,
       verifyActive: false,
       verifyAuthorized: false,
-      verifyCycles: 0,
       verifyDirty: false,
       verificationTestEdits: new Set(),
       todoLoadFailed: false,
@@ -270,7 +268,7 @@ function deletesFile(tool: string, args: any): boolean {
 const safeValue = String.raw`[\w./,:@#+*-]+`
 const safeToken = String.raw`[\w./,:@#+*=-]+`
 const quoted = (body: string) => String.raw`(?:${body}|'${body}'|"${body}")`
-const verificationTool = String.raw`(?:(?:mvn|\.\/mvnw) (?:-Dtest=[\w.*#-]+ )?test|(?:mvn|\.\/mvnw) (?:verify|compile|test-compile|checkstyle:check)|npm test|npm run (?:test|build|lint|typecheck)|pnpm (?:test|build|lint|typecheck)|yarn (?:test|build|lint|typecheck)|bun test|bun run (?:test|build|lint|typecheck)|pytest|python -m pytest|cargo (?:test|build|check|clippy)|go (?:test|build|vet)|gradle (?:test|build)|\.\/gradlew (?:test|build)|tsc --noEmit|eslint|ruff check|mypy)`
+const verificationTool = String.raw`(?:(?:mvn|\.\/mvnw) (?:-Dtest=[\w.*#,-]+ )?test|(?:mvn|\.\/mvnw) (?:verify|compile|test-compile|checkstyle:check)|npm test|npm run (?:test|build|lint|typecheck)|pnpm (?:test|build|lint|typecheck)|yarn (?:test|build|lint|typecheck)|bun test|bun run (?:test|build|lint|typecheck)|pytest|python -m pytest|cargo (?:test|build|check|clippy)|go (?:test|build|vet)|gradle (?:test|build)|\.\/gradlew (?:test|build)|tsc --noEmit|eslint|ruff check|mypy)`
 const verificationArgument = String.raw`(?:--|--?[A-Za-z][\w-]*(?:=${quoted(safeValue)})?|${quoted(safeToken)})`
 const verificationCommandPattern = new RegExp(String.raw`^${verificationTool}(?:\s+${verificationArgument})*$`)
 
@@ -342,7 +340,6 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
           const completedRepair = currentPhase === "verify" && state.unit &&
             isRepair({ id: state.unit.id, content: state.unit.content, status: "completed" }) && !state.unit.open
           if (currentPhase === "ready" || completedRepair) {
-            state.verifyCycles = 0
             state.verifyDirty = false
           }
           state.unit = undefined
@@ -493,9 +490,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         if (input.tool !== "edit" && input.tool !== "write" && input.tool !== "apply_patch") throw new Error("only edit, write, or apply_patch may make an automatic test-only repair")
         if (deletesFile(input.tool, output.args)) throw new Error("automatic verification repairs may not delete files; create an approved Repair todo")
         if (!paths.every(testOnlyPath)) throw new Error("production/config/ambiguous change: add a Repair N — path[, path]: symbol — description todo, report, and end the turn at the approval gate")
-        if (state.verifyCycles >= 3) throw new Error("automatic test-repair cap reached; report remaining failures and end the turn")
         if (state.verifyDirty) throw new Error("rerun verification and inspect its output before another automatic test-only repair")
-        state.verifyCycles += 1
         state.verifyDirty = true
         for (const file of paths) state.verificationTestEdits.add(file)
         return
@@ -562,7 +557,6 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         state.verifyActive = false
         state.verifyAuthorized = false
         state.verificationRequested = false
-        state.verifyCycles = 0
         state.verifyDirty = false
         state.verificationTestEdits.clear()
       } else if (phase(state.todos) === "verify") {
@@ -581,7 +575,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     if (input.tool === "edit" || input.tool === "write" || input.tool === "apply_patch") {
       const paths = mutatingPaths(input.tool, input.args, directory, worktree) ?? []
       if ((phase(state.todos) === "verify" || (phase(state.todos) === "ready" && state.verifyActive)) && paths.every(testOnlyPath)) {
-        output.output += `\n\nCOBUILD VERIFICATION: Automatic test-only repair in ${paths.join(", ")} (verification cycle ${state.verifyCycles}/3). Re-run relevant verification and inspect the output.`
+        output.output += `\n\nCOBUILD VERIFICATION: Automatic test-only repair in ${paths.join(", ")}. Re-run relevant verification and inspect the output before making another repair.`
         return
       }
     }
