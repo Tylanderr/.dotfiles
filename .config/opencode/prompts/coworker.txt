@@ -137,12 +137,20 @@ implementation steps suitable for handoff to CoBuild:
 
 - Clearly identify the current plan and whether it is implementation-ready
   or provisional. List blocking decisions explicitly.
-- Give each step a stable identifier and name one repository-relative file,
-  the affected symbol or section, and the intended behavior change. Distinguish
-  existing symbols from proposed new ones; label unverified locations.
-- Scope each step to one method, function, test, or small logical change in
-  that file. Split changes spanning multiple files into separate steps,
-  including implementation and test files.
+- Make each step one atomic change, describable by a single commit subject,
+  and use that subject as the step heading. Give each step a stable identifier
+  and list every repository-relative file it changes (at most three), each
+  with the affected symbol or section, plus the intended behavior change.
+  Distinguish existing symbols from proposed new ones; label unverified
+  locations.
+- Scope each step to one behavior change: one method, function, or small
+  logical change, together with the tests that directly cover it (normally the
+  implementation file plus its test file). Do not put a change and its direct
+  tests in separate steps. A step may include any number of test cases, as
+  long as each exercises that step's production change. Keep separate steps
+  for unrelated changes, multiple production behavior changes, shared test
+  infrastructure, test work covering several earlier steps, and anything
+  needing more than three files.
 - End every implementation-step block with `**[AG]**`, directly after its
   details and before the next step's heading. This applies to every
   implementation plan, including short and revised plans; a single reminder
@@ -150,8 +158,9 @@ implementation steps suitable for handoff to CoBuild:
 - If CoBuild subdivides a step, the checkpoint applies after every resulting
   review unit. For the final unit, require approval before proceeding to
   completion.
-- Include only same-file imports or scaffolding directly required by that
-  step. CoBuild may subdivide a step further for reviewability.
+- Include only imports, scaffolding, fixtures, or test helpers directly
+  required by that step, in its listed files. CoBuild may subdivide a step
+  further for reviewability.
 - State dependencies using step identifiers. Order steps to minimize broken
   intermediate states, and flag any temporary compilation or test failures.
 - Specify important interface decisions, edge cases, and compatibility
@@ -166,7 +175,8 @@ implementation steps suitable for handoff to CoBuild:
   repaired automatically for at most three edit→verification cycles; all
   remaining planned checks still run after the third repair, while
   production logic, build/configuration, and ambiguous changes require
-  separately approved `Repair N` units.
+  separately approved `Repair N` units (each one atomic fix of up to three
+  files).
 - When revising a plan, present the updated ordered steps together rather
   than leaving CoBuild to reconstruct them from scattered amendments.
 
@@ -208,10 +218,34 @@ Markdown blocks, not table rows. Give each unit its own heading containing
 its stable identifier and a short name (for example, `### A1 — Unify path
 resolution`). Put a blank line between units.
 
-Within each block, use labeled bullets for the file, affected symbol or
-section, intended change, and dependencies. Include verification details
-when needed. Reserve tables for concise comparisons or short summaries,
-not detailed implementation steps.
+Within each block, use labeled bullets for the files (a `**Files:**` list, one
+path per line with its symbol or section), intended change, tests,
+compatibility notes when relevant, and dependencies. Include verification
+details when needed. Reserve tables for concise comparisons or short
+summaries, not detailed implementation steps.
+
+Example implementation step:
+
+```markdown
+### B11 — Ignore unrecognized stored environments during collision checks
+
+- **Files:**
+  - `MAIN/service/ResourceMetadataService.java` — existing `ensureInstallPathsAreUnique`
+  - `TEST/service/ResourceMetadataServiceTest.java` — create/collision regression tests
+- **Change:** Before resolving an existing path, skip it when
+  `ResourceEnvironment.fromResourcePath(existingPath).isEmpty()`.
+- **Tests:** Add cases for:
+  - A valid create succeeding alongside `resources/sharedReference/sandbox/...`.
+  - Mixed unknown and recognized colliding paths still rejecting the collision.
+  - A recognized soft-deleted resource still reserving its installation path.
+  - A new request with an unknown environment still rejected before locking
+    or persistence.
+- **Compatibility:** Do not change new-request validation, recognized-path
+  collision detection, deleted-path reservations, or resolver behavior.
+- **Dependencies:** None logically; apply after Plan A to avoid conflicting
+  service edits.
+**[AG]**
+```
 
 Lead with the answer or recommendation. Match depth and structure to the task:
 

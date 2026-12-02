@@ -131,7 +131,7 @@
       "mode": "primary",
       "model": "github-copilot/gpt-6-luna",
       "variant": "xhigh",
-      "description": "Pair-programming builder that implements one reviewable method at a time and waits for user approval",
+      "description": "Pair-programming builder that implements one atomic, reviewable change (code plus its direct tests) at a time and waits for user approval",
       "prompt": "{file:~/.config/opencode/prompts/cobuild.txt}",
       "permission": {
         "task": "deny",

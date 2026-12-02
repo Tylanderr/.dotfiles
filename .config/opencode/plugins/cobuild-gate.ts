@@ -6,10 +6,15 @@ type Unit = {
   label: string
   content: string
   position: number
-  file?: string
+  // Repository-relative files declared by the todo. Empty means the unit uses
+  // the legacy undeclared form and its first write locks exactly one file.
+  files: string[]
+  // Why the declared file list is unusable; every write is blocked when set.
+  invalid?: string
   open: boolean
   approved: boolean
-  writes: number
+  // Declared files already written under the current approval.
+  written: Set<string>
   feedbackRevision: boolean
 }
 type SessionGate = {
@@ -57,20 +62,45 @@ function repositoryPath(file: unknown, directory: string, worktree: string): str
   return relative
 }
 
+// One atomic unit (a behavior change plus its directly related tests and
+// support) may span at most this many declared files.
+const MAX_UNIT_FILES = 3
+
+// Todo form: `Unit N/M — path[, path...]: symbol — description`.
 function makeUnit(todo: Todo, position: number, worktree: string): Unit {
   const label = todo.content.match(/\b(?:Unit \d+\/\d+|Repair \d+)\b/)?.[0] ?? todo.content
-  const file = todo.content.match(/\b(?:Unit \d+\/\d+|Repair \d+)\s+—\s+(.+?):\s+/)?.[1]
+  const declared = todo.content.match(/\b(?:Unit \d+\/\d+|Repair \d+)\s+—\s+(.+?):\s+/)?.[1]
+  const files: string[] = []
+  let invalid: string | undefined
+  if (declared) {
+    for (const entry of declared.split(",").map((value) => value.trim()).filter(Boolean)) {
+      const file = repositoryPath(entry, worktree, worktree)
+      if (!file) {
+        invalid = `${label} declares a path outside the repository: ${entry}`
+        continue
+      }
+      if (!files.includes(file)) files.push(file)
+    }
+    if (!invalid && files.length > MAX_UNIT_FILES) {
+      invalid = `${label} declares ${files.length} files; one unit may declare at most ${MAX_UNIT_FILES}. Split it into separate units`
+    }
+  }
   return {
     id: todo.id ?? todo.content,
     label,
     content: todo.content,
     position,
-    file: file ? repositoryPath(file.trim(), worktree, worktree) : undefined,
+    files,
+    invalid,
     open: true,
     approved: false,
-    writes: 0,
+    written: new Set(),
     feedbackRevision: false,
   }
+}
+
+function fileList(files: string[]): string {
+  return files.length ? files.join(", ") : "none"
 }
 
 function isUnit(todo: Todo): boolean {
@@ -355,7 +385,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     state.feedbackRevisionAvailable = Boolean(state.unit)
     if (state.feedbackRevisionAvailable && state.unit) {
       state.unit.open = true
-      state.unit.writes = 0
+      state.unit.written.clear()
       state.unit.feedbackRevision = true
     }
   },
@@ -454,13 +484,15 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
 
       const paths = mutatingPaths(input.tool, output.args, directory, worktree)
       if (!paths) throw new Error("could not resolve all write paths inside the repository")
-      if (paths.length !== 1) throw new Error("one review unit may change exactly one file")
+      const targets = [...new Set(paths)]
+      if (targets.length === 0) throw new Error("could not determine which file this write changes")
       const currentPhase = phase(state.todos)
       if (currentPhase === "verify" || (currentPhase === "ready" && state.verifyActive)) {
         if (!state.verifyAuthorized) throw new Error('a fresh exact "approve" is required before automatic verification repairs')
+        if (paths.length !== 1) throw new Error("an automatic test-only repair may change exactly one file per write")
         if (input.tool !== "edit" && input.tool !== "write" && input.tool !== "apply_patch") throw new Error("only edit, write, or apply_patch may make an automatic test-only repair")
         if (deletesFile(input.tool, output.args)) throw new Error("automatic verification repairs may not delete files; create an approved Repair todo")
-        if (!paths.every(testOnlyPath)) throw new Error("production/config/ambiguous change: add a Repair N — path: symbol — description todo, report, and end the turn at the approval gate")
+        if (!paths.every(testOnlyPath)) throw new Error("production/config/ambiguous change: add a Repair N — path[, path]: symbol — description todo, report, and end the turn at the approval gate")
         if (state.verifyCycles >= 3) throw new Error("automatic test-repair cap reached; report remaining failures and end the turn")
         if (state.verifyDirty) throw new Error("rerun verification and inspect its output before another automatic test-only repair")
         state.verifyCycles += 1
@@ -474,23 +506,42 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         await refreshTodos(state, client, input.sessionID)
         const next = nextTodoUnit(state, worktree)
         if (!next) throw new Error("there is no pending todo unit to authorize")
-        if (next.file && paths[0] !== next.file) throw new Error(`the next pending unit is ${next.label} in ${next.file}`)
+        if (next.invalid) throw new Error(next.invalid)
+        if (next.files.length && targets.some((file) => !next.files.includes(file))) {
+          throw new Error(`the next pending unit is ${next.label} in ${fileList(next.files)}`)
+        }
         state.unit = next
         state.approvalAvailable = false
       } else if (!state.unit.open) {
         throw new Error("the current unit is complete; wait for a fresh exact user approval")
       }
 
-      if (!state.unit.file) state.unit.file = paths[0]
-      if (paths[0] !== state.unit.file) throw new Error(`only ${state.unit.file} is allowed for ${state.unit.label}`)
-      if (!approvedThisTurn && !state.unit.approved && !state.feedbackRevisionAvailable && state.unit.writes === 0) {
+      const unit = state.unit
+      if (unit.invalid) throw new Error(unit.invalid)
+      if (unit.files.length === 0) {
+        // Legacy todo without declared files: the first write locks one file.
+        if (targets.length !== 1) {
+          throw new Error(`${unit.label} declares no files, so its first write must change exactly one file; declare the unit's files in its todo (Unit N/M — path[, path]: symbol — description)`)
+        }
+        unit.files = [targets[0]]
+      }
+      const undeclared = targets.filter((file) => !unit.files.includes(file))
+      if (undeclared.length) {
+        throw new Error(`${fileList(undeclared)} is not declared for ${unit.label}; only ${fileList(unit.files)} may change`)
+      }
+      if (!approvedThisTurn && !unit.approved && !state.feedbackRevisionAvailable && unit.written.size === 0) {
         throw new Error('a fresh exact "approve" or feedback message is required before writing')
       }
 
-      if (state.unit.writes > 0 && !state.unit.feedbackRevision) {
-        throw new Error("this approval already authorized its one write; complete the todo and end this turn")
+      // Production (non-test) files allow one write per approval. Declared
+      // test-only files may be written repeatedly until the todo completes.
+      if (!unit.feedbackRevision) {
+        const repeated = targets.filter((file) => unit.written.has(file) && !testOnlyPath(file))
+        if (repeated.length) {
+          throw new Error(`this approval already authorized its one production write to ${fileList(repeated)}; complete the todo and end this turn`)
+        }
       }
-      state.unit.writes += 1
+      for (const file of targets) unit.written.add(file)
       state.unit.approved = false
       if (!state.unit.feedbackRevision) state.feedbackRevisionAvailable = false
     } catch (error) {
@@ -545,9 +596,14 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       }
     }
     if (["edit", "write", "apply_patch"].includes(input.tool)) {
-      output.output += state.unit.feedbackRevision
-        ? `\n\nCOBUILD GATE: Revision edit for ${state.unit.label} in ${state.unit.file}. Continue only revisions to this unit in this file. You may make additional edits for this feedback; when done, complete only this todo, report, and end your turn. A fresh exact "approve" is required before another unit.`
-        : `\n\nCOBUILD GATE: This is the one approved write for ${state.unit.label} in ${state.unit.file}. Complete only this unit's todo, report it, and end your turn. A fresh exact "approve" is required before another unit.`
+      const unit = state.unit
+      const production = unit.files.filter((file) => !testOnlyPath(file))
+      const tests = unit.files.filter(testOnlyPath)
+      const productionWritten = production.filter((file) => unit.written.has(file))
+      const productionRemaining = production.filter((file) => !unit.written.has(file))
+      output.output += unit.feedbackRevision
+        ? `\n\nCOBUILD GATE: Revision edit for ${unit.label} (unit files: ${fileList(unit.files)}). Continue only revisions to this unit within its declared files. You may make additional edits for this feedback; when done, complete only this todo, report, and end your turn. A fresh exact "approve" is required before another unit.`
+        : `\n\nCOBUILD GATE: Approved write for ${unit.label}. Production files (one write each per approval) — written: ${fileList(productionWritten)}; remaining: ${fileList(productionRemaining)}. Test files (multiple writes allowed until this todo completes): ${fileList(tests)}. Write only tests covering this unit's production change; then complete only this unit's todo, report it, and end your turn. A fresh exact "approve" is required before another unit.`
     }
   },
 })
