@@ -1,5 +1,6 @@
 return {
   "lukas-reineke/indent-blankline.nvim",
+  commit = "241f445e6b6e71880a5c535d450e36d9e85c9f61",
   event = "VeryLazy",
   main = "ibl",
   keys = {

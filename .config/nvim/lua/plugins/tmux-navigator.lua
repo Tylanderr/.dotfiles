@@ -1,5 +1,6 @@
 return {
   "christoomey/vim-tmux-navigator",
+  commit = "fb217852efb294a50a10507fc8d53709696b6e23",
   cmd = {
     "TmuxNavigateLeft",
     "TmuxNavigateDown",

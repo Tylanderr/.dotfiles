@@ -21,9 +21,10 @@ return {
     })
   end,
   dependencies = {
-    "nvim-lua/plenary.nvim",
+    { "nvim-lua/plenary.nvim", commit = "74b06c6c75e4eeb3108ec01852001636d85a932b" },
     {
       "tpope/vim-fugitive",
+      commit = "3b753cf8c6a4dcde6edee8827d464ba9b8c4a6f0",
       cmd = "Git",
       keys = {
         { "<leader>gB", "<cmd>Git blame<CR>", desc = "Git blame" },

@@ -1,5 +1,6 @@
 return {
   "folke/trouble.nvim",
+  commit = "bd67efe408d4816e25e8491cc5ad4088e708a69a",
   cmd = "Trouble",
   keys = {
     { "<leader>tf", "<cmd>Trouble diagnostics filter.severity=vim.diagnostic.severity.ERROR<CR>", desc = "Trouble errors" },

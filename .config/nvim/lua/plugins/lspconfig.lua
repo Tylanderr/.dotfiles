@@ -1,10 +1,11 @@
 return {
   "neovim/nvim-lspconfig",
+  commit = "06aa01dd2fbc5ae0b0da17789c04d1a2c793e731",
   lazy = false,
   dependencies = {
-    { "mason-org/mason.nvim",   opts = { ui = { border = "rounded" } } },
-    { "folke/lazydev.nvim",     ft = "lua",                            opts = {} },
-    { "deathbeam/lspecho.nvim", opts = { echo = true } },
+    { "mason-org/mason.nvim", commit = "2a6940af80375532e5e9e7c1f2fc6319a1b7a69d", opts = { ui = { border = "rounded" } } },
+    { "folke/lazydev.nvim", commit = "ff2cbcba459b637ec3fd165a2be59b7bbaeedf0d", ft = "lua", opts = {} },
+    { "deathbeam/lspecho.nvim", commit = "883f6c0a3f5c36047e68c989484565a4a6357ca0", opts = { echo = true } },
   },
   config = function()
     local function is_virtual_uri(filename)

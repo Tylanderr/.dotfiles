@@ -71,6 +71,7 @@ end
 
 return {
   "dmtrKovalenko/fff",
+  commit = "eb584015bb6bb77a3f93e84520a8e47379ab8435",
   build = function()
     require("fff.download").download_or_build_binary()
   end,

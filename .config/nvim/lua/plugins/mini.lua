@@ -1,6 +1,7 @@
 return {
   {
     "nvim-mini/mini.nvim",
+    commit = "e20f228837f8c18e5df54305f801d85f18142b73",
     lazy = false,
     config = function()
       require("mini.ai").setup { n_lines = 500 }

@@ -1,5 +1,6 @@
 return {
   "MeanderingProgrammer/render-markdown.nvim",
+  commit = "d0eec75532054052517b493f70d9e804fb40a35c",
   ft = { "markdown", "opencode_output" },
   config = function()
     local render_markdown = require("render-markdown")

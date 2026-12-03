@@ -1,10 +1,12 @@
 return {
   "folke/noice.nvim",
+  commit = "7bfd942445fb63089b59f97ca487d605e715f155",
   event = "VeryLazy",
   dependencies = {
-    { "MunifTanjim/nui.nvim" },
+    { "MunifTanjim/nui.nvim", commit = "10fc361835c856ba4233ef5ea135b919bf3dce97" },
     {
       "rcarriga/nvim-notify",
+      commit = "8701bece920b38ea289b457f902e2ad184131a5d",
       opts = {
         stages = "static",
         render = "minimal",

@@ -2,7 +2,7 @@ return {
   "sudo-tee/opencode.nvim",
   commit = "494e474f58c45218a4cf7c7d2e76b0408de09daa",
   dependencies = {
-    "nvim-lua/plenary.nvim",
+    { "nvim-lua/plenary.nvim", commit = "74b06c6c75e4eeb3108ec01852001636d85a932b" },
   },
   config = function()
     local api = vim.api

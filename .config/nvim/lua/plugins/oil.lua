@@ -1,7 +1,8 @@
 return {
   "stevearc/oil.nvim",
+  commit = "b01b38ee78db96404c139f6c8f50a44be55fe66e",
   dependencies = {
-    { "nvim-tree/nvim-web-devicons", enabled = vim.g.have_nerd_font },
+    { "nvim-tree/nvim-web-devicons", commit = "0dc0cfb0c6858041174a53c7aa4adaf65e994b3c", enabled = vim.g.have_nerd_font },
   },
   config = function()
     require("oil").setup({
@@ -70,11 +71,11 @@ return {
     end
 
     vim.keymap.set("n", "-", function()
-      open_oil(true)
+      open_oil(false)
     end, { desc = "Open Oil (float)" })
 
     vim.keymap.set("n", "<leader>-", function()
-      open_oil(false)
+      open_oil(true)
     end, { desc = "Open Oil" })
   end,
 }

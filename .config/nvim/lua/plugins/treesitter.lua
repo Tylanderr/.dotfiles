@@ -134,6 +134,7 @@ end
 return {
   "nvim-treesitter/nvim-treesitter",
   branch = "main",
+  commit = "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
   lazy = false,
   build = ":TSUpdate",
   config = function()

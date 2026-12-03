@@ -2,8 +2,8 @@ return {
   "ThePrimeagen/refactoring.nvim",
   commit = "6784b54587e6d8a6b9ea199318512170ffb9e418",
   dependencies = {
-    "nvim-lua/plenary.nvim",
-    "nvim-treesitter/nvim-treesitter",
+    { "nvim-lua/plenary.nvim", commit = "74b06c6c75e4eeb3108ec01852001636d85a932b" },
+    { "nvim-treesitter/nvim-treesitter", commit = "d3b72927d068ca6d30a7e2abf2eea660a14414a9" },
   },
   keys = {
     { "<leader>rp", function() require("refactoring").debug.printf({ below = false, show_success_message = false }) end, mode = "n", desc = "Insert printf statement" },

@@ -1,8 +1,9 @@
 return {
   "kristijanhusak/vim-dadbod-ui",
+  commit = "0295f0360f9f6eace055a4897e1b288ac1a6722d",
   dependencies = {
-    { "tpope/vim-dadbod" },
-    { "kristijanhusak/vim-dadbod-completion", ft = { "sql", "mysql", "plsql" } },
+    { "tpope/vim-dadbod", commit = "6d1d41da4873a445c5605f2005ad2c68c99d8770" },
+    { "kristijanhusak/vim-dadbod-completion", commit = "8c65c6b02e8434e5360fc78097e489c05e899697", ft = { "sql", "mysql", "plsql" } },
   },
   cmd = {
     "DBUI",
