@@ -99,6 +99,7 @@ return {
               local target_bufnr = item.bufnr or vim.fn.bufadd(item.filename)
 
               vim.fn.bufload(target_bufnr)
+              vim.cmd("normal! m'")
               vim.api.nvim_win_set_buf(0, target_bufnr)
               vim.api.nvim_win_set_cursor(0, { item.lnum, item.col - 1 })
               return
