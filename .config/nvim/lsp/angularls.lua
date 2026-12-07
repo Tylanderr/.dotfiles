@@ -100,6 +100,7 @@ return {
       ng_probe,
       "--angularCoreVersion",
       get_angular_core_version(root_dir),
+      "--forceStrictTemplates",
     }
     return vim.lsp.rpc.start(cmd, dispatchers)
   end,
