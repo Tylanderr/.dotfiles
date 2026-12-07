@@ -51,7 +51,20 @@ return {
       opencode_footer = true,
     }
 
-    local mode_profiles = {
+    local home_profiles = {
+      coworker = {
+        provider = "opencode-go",
+        model = "gpt-6-luna",
+        variant = "medium",
+      },
+      cobuild = {
+        provider = "opencode-go",
+        model = "gpt-6-luna",
+        variant = "xhigh",
+      },
+    }
+
+    local work_profiles = {
       coworker = {
         provider = "github-copilot",
         model = "gpt-6.1-sol",
@@ -63,6 +76,15 @@ return {
         variant = "xhigh",
       },
     }
+
+    local active_profiles = { }
+
+    if vim.fn.hostname() == "tjh" then
+      active_profiles = home_profiles
+    else
+      active_profiles = work_profiles
+    end
+
 
     local function async(callback)
       Promise.async(callback)()
@@ -84,7 +106,7 @@ return {
           return
         end
 
-        local profile = mode_profiles[next_mode]
+        local profile = active_profiles[next_mode]
         agent_model.set_model(profile.provider, profile.model)
         agent_model.set_variant(profile.variant)
       end)
@@ -95,7 +117,7 @@ return {
         return
       end
 
-      local profile = mode_profiles.coworker
+      local profile = active_profiles.coworker
       agent_model.set_model(profile.provider, profile.model)
       agent_model.set_variant(profile.variant)
     end
