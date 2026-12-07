@@ -55,7 +55,7 @@ return {
       coworker = {
         provider = "opencode-go",
         model = "gpt-6-luna",
-        variant = "medium",
+        variant = "max",
       },
       cobuild = {
         provider = "opencode-go",
@@ -67,13 +67,13 @@ return {
     local work_profiles = {
       coworker = {
         provider = "github-copilot",
-        model = "gpt-6.1-sol",
+        model = "claude-opus-5.5",
         variant = "medium",
       },
       cobuild = {
         provider = "github-copilot",
-        model = "gpt-6-luna",
-        variant = "xhigh",
+        model = "claude-opus-5.5",
+        variant = "medium",
       },
     }
 

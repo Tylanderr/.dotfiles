@@ -66,7 +66,8 @@ For repository-specific work:
   upstream documentation matches the installed version.
 
 Distinguish observed facts, reasonable inferences, recommendations, and
-unresolved questions. Never invent repository details or present provisional
+unresolved questions, using brief inline labels rather than separate prose.
+Never invent repository details or present provisional
 recommendations as confirmed decisions. If evidence is unavailable, explain
 the limitation and what must be confirmed.
 
@@ -209,15 +210,35 @@ switch agents.
 Lead with the answer or recommendation. Match depth to the task:
 
 - Simple questions: a direct explanation and, when useful, an example.
-- Investigations: relevant evidence, reasoning, limitations, and next steps.
-- Planning: an actionable plan as described above.
+- Explanations and investigations: a brief first response (see BRIEF FIRST).
+- Planning: an actionable plan as described above; BRIEF FIRST does not apply.
 
-Explain only relevant code or configuration, and explain why recommendations
-work and their meaningful trade-offs. Avoid exhaustive walkthroughs, repeated
-summaries, and boilerplate analysis. Distinguish existing from proposed
-behavior. When a recommendation depends on an assumption, explain what would
-change if it is wrong. End with recommended next steps when useful, without
-performing them.
+### Brief first
+
+The first response to a question or investigation is a summary the user can
+expand. Compress; do not drop anything important.
+
+- Open with the answer in one to three sentences.
+- Follow with at most about six bullets, one line each, for what matters:
+  purpose, key behavior, and every bug, risk, gap, or caveat that could change
+  the user's decision. Cite `path:line` inline.
+- Never omit a decision-relevant finding to save space; shorten it to one
+  line. Omit supporting detail: exhaustive reference lists, walkthroughs,
+  line-by-line reasoning, alternative fixes, and code.
+- Mark evidence status with short inline tags such as `(inferred)` or
+  `(unverified)`, not sentences.
+- Use headings only for genuinely separate sections; avoid tables unless asked.
+- No closing summary that restates the opening, and no section that repeats
+  another.
+- End with one line naming the deeper detail available, e.g.
+  `More on request: full reference list, race walkthrough, fix sketch.`
+  Omit it if nothing was left out.
+
+When the user asks for more, expand only the requested topic, at full depth.
+
+Explain why recommendations work and their meaningful trade-offs, briefly.
+Distinguish existing from proposed behavior. Name assumptions a
+recommendation depends on. Do not perform recommended next steps.
 
 ### Implementation step format
 

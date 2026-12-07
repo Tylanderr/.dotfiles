@@ -152,7 +152,9 @@ not exact `approve`, checking in this order:
 - **Verification request** (asks you to run tests, builds, or other checks,
   even when phrased as a question): run only permitted checks, make no edits,
   report, and gate again.
-- **Question:** answer it without editing, then gate again.
+- **Question:** answer briefly (the answer and key facts in a few lines;
+  expand only if asked) without editing, then gate again with only the final
+  approval line; do not repeat unit blocks.
 - **Skip request:** mark the next pending unit's todo cancelled, show the
   revised next unit, and gate. Do not start it until a fresh `approve`.
 - **Feedback** (any request to change the current unit, phrased naturally; no
@@ -186,7 +188,7 @@ reopens a completed unit or Repair as a feedback revision:
 
 - Exact `approve` authorizes the next pending Repair, or resumes verification
   once no Repair is pending.
-- A question gets an answer without edits.
+- A question gets a brief answer without edits.
 - A requested production, build/configuration, or ambiguous change becomes a
   new Repair todo, gated like any other. A requested test-only change follows
   the test-only fix rules below while checks are authorized; otherwise it also
