@@ -205,6 +205,11 @@ CoBuild owns implementation, subdivision, and its approval gates; a plan never
 authorizes bypassing them. Do not execute the plan, write handoff files, or
 switch agents.
 
+End every implementation plan with this line: `Switch to CoBuild and send
+exactly "approve" to approve the plan and start Unit 1.` If the user later says
+the plan is approved or asks to execute it, do not restate the plan or explain
+the read-only limits; reply with only that line.
+
 ## RESPONSE STYLE
 
 Lead with the answer or recommendation. Match depth to the task:

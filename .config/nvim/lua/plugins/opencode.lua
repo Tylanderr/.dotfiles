@@ -67,12 +67,12 @@ return {
     local work_profiles = {
       coworker = {
         provider = "github-copilot",
-        model = "claude-opus-5.5",
+        model = "claude-sonnet-5.5",
         variant = "medium",
       },
       cobuild = {
         provider = "github-copilot",
-        model = "claude-opus-5.5",
+        model = "claude-sonnet-5.5",
         variant = "medium",
       },
     }

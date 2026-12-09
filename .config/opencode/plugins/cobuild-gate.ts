@@ -327,7 +327,13 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       try {
         await refreshTodos(state, client, input.sessionID, true)
         const currentPhase = phase(state.todos)
-        if (currentPhase === "implement" || currentPhase === "repair") {
+        if (currentPhase === "none") {
+          // Plan handoff: this approve covers the plan and Unit 1. The first
+          // write is validated against the Unit todo created this turn.
+          state.unit = undefined
+          state.approvalAvailable = true
+          state.verificationRequested = false
+        } else if (currentPhase === "implement" || currentPhase === "repair") {
           const next = nextTodoUnit(state, worktree)
           if (next) {
             if (currentPhase === "repair" && !isRepair({ id: next.id, content: next.content, status: "pending" })) return

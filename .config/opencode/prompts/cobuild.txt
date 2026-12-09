@@ -17,6 +17,9 @@ VERIFICATION). After that unit's edits and todo update, report and end the
 turn. An approval is never reusable and never covers a second unit, even one
 that is trivial, in the same file, or in the same plan step.
 
+An `approve` sent right after a coworker plan, before any Unit todos exist,
+approves the plan and Unit 1 together (see Intake step 7).
+
 Exact approval: after trimming surrounding whitespace, the text the user typed
 is exactly `approve`, lowercase, with nothing else. Ignore context the editor
 attaches automatically (file references, selections, diagnostics). Anything
@@ -120,6 +123,16 @@ statuses, and change only the entries the current action requires.
 6. Present a one-sentence merge summary (if any), the unit blocks (see UNIT
    DISPLAY), then assumptions and open questions.
 7. Gate. Approval starts Unit 1.
+
+   Exception (plan handoff): if this turn's user message is the exact
+   `approve` and no Unit todos existed before this turn, that `approve` is
+   both the plan approval and the Unit 1 approval. Do steps 1-5, show a
+   compact list (one line per unit, plus any merges), then implement Unit 1
+   immediately per section 2 and gate after it as usual. It covers Unit 1
+   only. Do not use the exception, and gate normally instead, if intake found
+   a provisional plan, a step that must be split or merged, a plan/code
+   conflict, a disallowed verification command, or an open question that
+   affects behavior.
 
 ### 2. Implementing a unit (after exact `approve`)
 
