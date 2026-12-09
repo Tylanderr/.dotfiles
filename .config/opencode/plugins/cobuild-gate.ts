@@ -1,4 +1,5 @@
 import path from "node:path"
+import { statSync } from "node:fs"
 
 type Todo = { id?: string; content: string; status: string; priority?: string }
 type Unit = {
@@ -29,6 +30,26 @@ type SessionGate = {
   todoLoadFailed: boolean
   todos: Todo[]
   unit?: Unit
+  // Production writes recorded by the gate whose tool call has not reported success.
+  pendingWrites: Map<string, PendingWrite>
+}
+type PendingWrite = {
+  unit: Unit
+  files: string[]
+  added: string[]
+  fingerprints: Map<string, string>
+  approvalAvailable: boolean
+  unitApproved: boolean
+  feedbackRevisionAvailable: boolean
+}
+
+function fingerprint(file: string, worktree: string): string {
+  try {
+    const stat = statSync(path.resolve(worktree, file))
+    return `${stat.size}:${stat.mtimeMs}`
+  } catch {
+    return "missing"
+  }
 }
 
 const sessions = new Map<string, SessionGate>()
@@ -46,6 +67,7 @@ function gate(sessionID: string): SessionGate {
       verificationTestEdits: new Set(),
       todoLoadFailed: false,
       todos: [],
+      pendingWrites: new Map(),
     }
     sessions.set(sessionID, state)
   }
@@ -481,7 +503,20 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         return
       }
 
+      // A pending write whose files are unchanged on disk never succeeded (the
+      // tool failed after passing the gate), so give back what it consumed.
+      for (const [id, pending] of state.pendingWrites) {
+        state.pendingWrites.delete(id)
+        if (!pending.files.every((file) => fingerprint(file, worktree) === pending.fingerprints.get(file))) continue
+        for (const file of pending.added) pending.unit.written.delete(file)
+        pending.unit.approved = pending.unit.approved || pending.unitApproved || pending.approvalAvailable
+        if (pending.feedbackRevisionAvailable) state.feedbackRevisionAvailable = true
+        if (pending.approvalAvailable) state.approvalAvailable = true
+      }
+
       const approvedThisTurn = state.approvalAvailable
+      const priorUnitApproved = state.unit?.approved ?? false
+      const priorFeedbackAvailable = state.feedbackRevisionAvailable
       state.approvalAvailable = false
       if (state.todoLoadFailed) throw new Error("could not reload the session todo list; send a fresh exact approve or feedback message to retry")
 
@@ -542,6 +577,16 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
           throw new Error(`this approval already authorized its one production write to ${fileList(repeated)}; complete the todo and end this turn`)
         }
       }
+      const added = targets.filter((file) => !unit.written.has(file))
+      state.pendingWrites.set(String(input.callID ?? `${Date.now()}-${Math.random()}`), {
+        unit,
+        files: targets,
+        added,
+        fingerprints: new Map(targets.map((file) => [file, fingerprint(file, worktree)])),
+        approvalAvailable: approvedThisTurn,
+        unitApproved: priorUnitApproved,
+        feedbackRevisionAvailable: priorFeedbackAvailable,
+      })
       for (const file of targets) unit.written.add(file)
       state.unit.approved = false
       if (!state.unit.feedbackRevision) state.feedbackRevisionAvailable = false
@@ -553,6 +598,8 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
   "tool.execute.after": async (input: any, output: any) => {
     const state = gate(input.sessionID)
     if (state.agent !== "cobuild") return
+
+    if (input.callID !== undefined) state.pendingWrites.delete(String(input.callID))
 
     if (input.tool === "todowrite" && Array.isArray(input.args?.todos)) {
       state.todos = input.args.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))

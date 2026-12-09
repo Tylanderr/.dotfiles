@@ -108,5 +108,11 @@ return {
   end,
 
   filetypes = { "typescript", "html", "typescriptreact", "htmlangular" },
-  root_markers = { "angular.json", "nx.json" },
+  root_dir = function(bufnr, on_dir)
+    local root = vim.fs.root(bufnr, { "angular.json", "nx.json" })
+    -- Not calling on_dir means the server is not started for this buffer.
+    if root then
+      on_dir(root)
+    end
+  end,
 }
