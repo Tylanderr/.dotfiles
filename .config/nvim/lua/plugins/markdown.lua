@@ -7,8 +7,13 @@ return {
     render_markdown.setup({
       render_modes = { "n", "no", "i", "c", "t", "v", "V", "\22" },
       anti_conceal = {
-        enabled = true,
-        disabled_modes = { "n", "no", "c", "t", "v", "V", "\22" },
+        enabled = false,
+      },
+      -- The plugin owns these options and applies them on every update.
+      -- Rendered: cursor line stays concealed. Not rendered: cursor line reveals raw syntax.
+      win_options = {
+        conceallevel = { default = 2, rendered = 3 },
+        concealcursor = { default = "", rendered = "nvic" },
       },
       file_types = { "markdown", "opencode_output" },
     })
