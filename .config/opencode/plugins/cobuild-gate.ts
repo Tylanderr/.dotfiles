@@ -569,14 +569,9 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         throw new Error('a fresh exact "approve" or feedback message is required before writing')
       }
 
-      // Production (non-test) files allow one write per approval. Declared
-      // test-only files may be written repeatedly until the todo completes.
-      if (!unit.feedbackRevision) {
-        const repeated = targets.filter((file) => unit.written.has(file) && !testOnlyPath(file))
-        if (repeated.length) {
-          throw new Error(`this approval already authorized its one production write to ${fileList(repeated)}; complete the todo and end this turn`)
-        }
-      }
+      // Declared files, production or test, may be written repeatedly until
+      // the unit's todo completes; scope is bounded by the declared files and
+      // by the unit closing on completion.
       const added = targets.filter((file) => !unit.written.has(file))
       state.pendingWrites.set(String(input.callID ?? `${Date.now()}-${Math.random()}`), {
         unit,
@@ -644,13 +639,9 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     }
     if (["edit", "write", "apply_patch"].includes(input.tool)) {
       const unit = state.unit
-      const production = unit.files.filter((file) => !testOnlyPath(file))
-      const tests = unit.files.filter(testOnlyPath)
-      const productionWritten = production.filter((file) => unit.written.has(file))
-      const productionRemaining = production.filter((file) => !unit.written.has(file))
       output.output += unit.feedbackRevision
         ? `\n\nCOBUILD GATE: Revision edit for ${unit.label} (unit files: ${fileList(unit.files)}). Continue only revisions to this unit within its declared files. You may make additional edits for this feedback; when done, complete only this todo, report, and end your turn. A fresh exact "approve" is required before another unit.`
-        : `\n\nCOBUILD GATE: Approved write for ${unit.label}. Production files (one write each per approval) — written: ${fileList(productionWritten)}; remaining: ${fileList(productionRemaining)}. Test files (multiple writes allowed until this todo completes): ${fileList(tests)}. Write only tests covering this unit's production change; then complete only this unit's todo, report it, and end your turn. A fresh exact "approve" is required before another unit.`
+        : `\n\nCOBUILD GATE: Approved write for ${unit.label} (unit files: ${fileList(unit.files)}). Further writes to these files are allowed only for this unit's change and the tests that directly cover it. When done, complete only this todo, report, and end your turn. A fresh exact "approve" is required before another unit.`
     }
   },
 })

@@ -142,10 +142,13 @@ statuses, and change only the entries the current action requires.
    them during review; never edit from stale content.
 3. Edit only that unit's declared files, usually implementation first, then
    tests:
-   - Each production file gets at most ONE write: one `edit` or `write`, or
-     one `apply_patch` that may also cover this unit's other declared files.
-     Put every change for that file in that single invocation.
-   - Test files may receive as many writes as the unit needs.
+   - Any declared file, production or test, may receive as many writes as
+     the unit needs, provided every change serves this unit's single goal
+     (for example, a method change plus the import or field it requires).
+     Re-read a region before editing it again.
+   - Group related changes where practical so the diff reads as one coherent
+     change. A missed import or a follow-up fix to this unit's own change is
+     a normal additional write, not a reason to stop.
    - Never combine units in one invocation. For a new file, create only what
      this unit needs. A declared file that needs no change may be left alone;
      say so in the report.
