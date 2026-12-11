@@ -84,7 +84,7 @@ return {
           ["j"] = "MoveDown",
           ["k"] = "MoveUp",
           ["o"] = "OpenTree",
-          ["q"] = "Close",
+          ["<c-q>"] = "Close",
           ["x"] = "Discard",
           ["s"] = "Stage",
           ["S"] = "StageUnstaged",

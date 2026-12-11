@@ -529,7 +529,16 @@ return {
           ["<leader>ods"] = false,
           ["j"] = { function() vim.cmd("normal! gj") end, mode = "n" },
           ["k"] = { function() vim.cmd("normal! gk") end, mode = "n" },
-        }
+        },
+        session_diff = {
+          list = { ["q"] = false, ["<C-q>"] = { "close", desc = "Close diff", nowait = true } },
+          preview = { ["q"] = false, ["<C-q>"] = { "close", desc = "Close diff", nowait = true } },
+          message_preview = {
+            ["q"] = false,
+            ["<C-q>"] = { "hide_message_preview", desc = "Close message preview", nowait = true },
+          },
+          help = { ["q"] = false, ["<C-q>"] = { "toggle_help", nowait = true } },
+        },
       },
 
       ui = {

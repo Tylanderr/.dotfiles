@@ -22,7 +22,7 @@ return {
         ["<C-t>"] = false,
         ["<C-p>"] = false,
         ["<C-v>"] = { "actions.select", opts = { vertical = true } },
-        ["q"] = { "actions.close", nowait = true },
+        ["<C-q>"] = { "actions.close", nowait = true },
       },
       float = {
         padding = 2,

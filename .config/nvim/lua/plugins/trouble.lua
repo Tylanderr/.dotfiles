@@ -9,5 +9,10 @@ return {
     { "tn", function() require("trouble").next({ skip_groups = true, jump = true }) end, desc = "Next Trouble item" },
     { "tp", function() require("trouble").prev({ skip_groups = true, jump = true }) end, desc = "Previous Trouble item" },
   },
-  opts = {},
+  opts = {
+    keys = {
+      q = false,
+      ["<C-q>"] = "close",
+    },
+  },
 }

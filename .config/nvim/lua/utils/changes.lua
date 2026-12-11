@@ -517,11 +517,11 @@ local help_lines = {
   "<leader>b      toggle file panel",
   "<leader>e      focus file panel",
   "r              refresh changes",
-  "q              close review",
+  "<C-q>          close review",
 }
 
 local function set_common_keymaps(review, buf)
-  map(buf, "q", function() close_review(review) end, "Close changes review", { nowait = true })
+  map(buf, "<C-q>", function() close_review(review) end, "Close changes review", { nowait = true })
   map(buf, "r", function() refresh(review) end, "Refresh changes review")
   map(buf, "<Tab>", function() select_offset(review, 1) end, "Next changed file")
   map(buf, "<S-Tab>", function() select_offset(review, -1) end, "Previous changed file")
