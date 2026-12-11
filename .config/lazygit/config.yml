@@ -29,6 +29,6 @@ gui:
 promptToReturnFromSubprocess: false
 keybinding:
   universal:
-    quit: q
+    quit: <c-q>
     quit-alt1: <disabled>
     return: <c-c>
