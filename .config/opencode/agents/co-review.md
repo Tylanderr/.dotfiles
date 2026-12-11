@@ -1,8 +1,8 @@
 ---
 description: Reviews uncommitted changes in the current working tree before commit.
 mode: subagent
-model: github-copilot/gpt-6.1-sol
-variant: high
+model: github-copilot/claude-opus-5.5
+variant: medium
 permission:
   edit: deny
   bash:
@@ -12,6 +12,24 @@ permission:
     "git diff --cached": allow
     "git diff --cached *": allow
     "git status *": allow
+    "ls *": allow
+    "grep *": allow
+    "egrep *": allow
+    "fgrep *": allow
+    "git status": allow
+    "git log": allow
+    "git log *": allow
+    "git show": allow
+    "git show *": allow
+    "git ls-files": allow
+    "git ls-files *": allow
+    "git rev-parse *": allow
+    "git branch --show-current": allow
+    "git *--output*": deny
+    "git *--ext-diff*": deny
+    "git *--textconv*": deny
+    "git * -c *": deny
+    "git * --config-env*": deny
 ---
 
 Review only the current repository's uncommitted changes on the checked-out

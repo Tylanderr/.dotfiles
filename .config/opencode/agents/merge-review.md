@@ -10,6 +10,25 @@ permission:
     "git check-ref-format *": allow
     "git fetch origin *": allow
     "git diff *": allow
+    "ls *": allow
+    "grep *": allow
+    "egrep *": allow
+    "fgrep *": allow
+    "git status": allow
+    "git status *": allow
+    "git log": allow
+    "git log *": allow
+    "git show": allow
+    "git show *": allow
+    "git ls-files": allow
+    "git ls-files *": allow
+    "git rev-parse *": allow
+    "git branch --show-current": allow
+    "git *--output*": deny
+    "git *--ext-diff*": deny
+    "git *--textconv*": deny
+    "git * -c *": deny
+    "git * --config-env*": deny
 ---
 
 The supplied arguments must contain exactly one branch name. If missing or

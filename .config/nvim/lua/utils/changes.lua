@@ -2,7 +2,9 @@ local M = {}
 
 local api = vim.api
 local reviews = {}
-local resume_bookmarks = {}
+-- Where the most recently closed or left review stood; the next review of
+-- the same repository reopens there.
+local last_state = nil
 local unit_baselines = {}
 local namespaces = {
   diff = api.nvim_create_namespace("AgentChangesDiff"),
@@ -25,6 +27,7 @@ local review_window_settings = {
   { "foldcolumn", "1" },
   { "foldtext", "foldtext()" },
   { "number", true },
+  { "relativenumber", true },
   { "wrap", false },
   { "list", false },
   { "spell", false },
@@ -168,7 +171,7 @@ local function message_model(lines)
   for i = 1, #lines do
     rows[i] = { kind = "message" }
   end
-  return { lines = lines, rows = rows, folds = {}, number_width = 1 }
+  return { lines = lines, rows = rows, folds = {} }
 end
 
 local function build_model(old_text, new_text)
@@ -226,7 +229,6 @@ local function build_model(old_text, new_text)
   append_context_until(#old_lines + 1)
 
   model.folds = compute_folds(model.rows)
-  model.number_width = #tostring(math.max(#old_lines, #new_lines, 1))
   return model
 end
 
@@ -689,8 +691,37 @@ end
 
 -- Review lifecycle ------------------------------------------------------------
 
+-- Record where the review stands. Only meaningful while the review buffer is
+-- still displayed, so later calls after it has been swapped out are no-ops.
+local function save_state(review)
+  if review.suspended or not review.root then return end
+  if not (api.nvim_win_is_valid(review.win) and api.nvim_win_get_buf(review.win) == review.buf) then return end
+  local file = review.files[review.index or 0]
+  local model = review.model
+  if not (file and model) then return end
+  local cursor = api.nvim_win_get_cursor(review.win)
+  local view = api.nvim_win_call(review.win, vim.fn.winsaveview)
+  local info = model.rows[cursor[1]] or {}
+  last_state = {
+    root = review.root,
+    selected_path = file.path,
+    cursor = cursor,
+    topline = view.topline,
+    old = info.old,
+    new = info.new,
+    panel_preference = review.panel_preference,
+  }
+end
+
+local function forget_state(root)
+  if last_state and last_state.root == root then
+    last_state = nil
+  end
+end
+
 close_review = function(review)
   if reviews[review.tabpage] ~= review then return end
+  save_state(review)
   reviews[review.tabpage] = nil
   pcall(api.nvim_del_augroup_by_id, review.augroup)
   close_panel(review)
@@ -712,9 +743,8 @@ local function reset_unit_state(review)
 end
 
 refresh = function(review)
-  local selected = review.files[review.index or 0]
-  local selected_path = (review.resume_bookmark and review.resume_bookmark.selected_path)
-    or (selected and selected.path)
+  local resume = review.pending_resume
+  review.pending_resume = nil
   local cwd = vim.fn.getcwd()
   local source = api.nvim_buf_is_valid(review.previous_buf) and api.nvim_buf_get_name(review.previous_buf) or ""
   if source ~= "" then
@@ -734,7 +764,16 @@ refresh = function(review)
   if head and vim.trim(head) ~= "" and baseline.head ~= "HEAD" and baseline.head ~= vim.trim(head) then
     unit_baselines[root] = { head = vim.trim(head), files = {} }
     reset_unit_state(review)
+    forget_state(root)
   end
+
+  if resume and last_state and last_state.root == root then
+    review.resume_bookmark = last_state
+    review.panel_preference = last_state.panel_preference
+  end
+  local selected = review.files[review.index or 0]
+  local selected_path = (review.resume_bookmark and review.resume_bookmark.selected_path)
+    or (selected and selected.path)
 
   local files, err = collect_unit_files(root)
   if not files then
@@ -755,6 +794,7 @@ refresh = function(review)
   end
   if #review.files == 0 then
     review.index = nil
+    review.resume_bookmark = nil
     return show_message(review, { "No changes in the current unit." })
   end
   local index = 1
@@ -762,9 +802,11 @@ refresh = function(review)
     if file.path == selected_path then index = i; break end
   end
   load_file(review, index)
+  -- The bookmark only applies to this load; drop it if its file is gone.
+  review.resume_bookmark = nil
 end
 
-local function create_review(tabpage, win, opts)
+local function create_review(tabpage, win)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].filetype = "AgentChanges" -- don't run diff syntax over source comments
@@ -781,8 +823,8 @@ local function create_review(tabpage, win, opts)
     snapshots = {},
     augroup = api.nvim_create_augroup(("AgentChanges_%d"):format(tabpage), { clear = true }),
     saved_window_options = {},
-    resume_bookmark = opts,
-    panel_preference = not opts or opts.panel_open ~= false,
+    pending_resume = true,
+    panel_preference = true,
   }
   for _, setting in ipairs(review_window_settings) do
     local name, value = setting[1], setting[2]
@@ -807,11 +849,17 @@ local function create_review(tabpage, win, opts)
       close_review(review)
     end)
   end
+  -- Both events fire while the review is still in its window, so capture the
+  -- position now; by the time the scheduled close runs it is gone.
+  local function on_leave()
+    save_state(review)
+    schedule_close()
+  end
   api.nvim_create_autocmd("WinClosed", {
-    group = review.augroup, pattern = tostring(win), callback = schedule_close,
+    group = review.augroup, pattern = tostring(win), callback = on_leave,
   })
   api.nvim_create_autocmd("BufWinLeave", {
-    group = review.augroup, buffer = buf, callback = schedule_close,
+    group = review.augroup, buffer = buf, callback = on_leave,
   })
   api.nvim_set_current_win(win)
   refresh(review)
@@ -820,6 +868,7 @@ end
 function M.suspend(buf)
   for _, review in pairs(reviews) do
     if review.buf == buf then
+      save_state(review)
       review.suspended = true
       if api.nvim_win_is_valid(review.win) then
         for name, value in pairs(review.saved_window_options) do
@@ -863,21 +912,22 @@ function M.statuscolumn()
   local review = reviews[api.nvim_win_get_tabpage(win)]
   local model = review and review.win == win and review.buf == api.nvim_win_get_buf(win) and review.model
   local info = model and model.rows[vim.v.lnum]
-  local width = model and model.number_width or 1
+  -- Wide enough for the cursor line's absolute row so the column never shifts.
+  local width = math.max(3, #tostring(model and #model.lines or 1))
   if not info or vim.v.virtnum ~= 0 then
-    return "%C" .. string.rep(" ", width * 2 + 5)
+    return "%C" .. string.rep(" ", width + 3)
   end
 
-  local function number(value)
-    return value and ("%" .. width .. "d"):format(value) or string.rep(" ", width)
-  end
   local sign, group = " ", "LineNr"
   if info.new and info.kind ~= "context" then
     sign, group = "+", "AgentChangesPanelInsertions"
   elseif info.old and info.kind ~= "context" then
     sign, group = "-", "AgentChangesPanelDeletions"
   end
-  return ("%%C%%#LineNr#%s %s %%#%s#%s%%* "):format(number(info.old), number(info.new), group, sign .. " ")
+  -- %l honors 'number'/'relativenumber': hybrid, like a normal buffer. The
+  -- cursor line (relnum 0) is left-aligned, the rest right-aligned.
+  local align = vim.v.relnum == 0 and "-" or ""
+  return ("%%C%%%s%dl %%#%s#%s%%* "):format(align, width, group, sign)
 end
 
 local function update_review_for_file(review, changed_path)
@@ -927,56 +977,6 @@ local function current_review_file()
   end
 end
 
-function M.open_current_file()
-  local current_buf = api.nvim_get_current_buf()
-  local filetype = vim.bo[current_buf].filetype
-  if filetype ~= "AgentChanges" and filetype ~= "AgentChangesFiles" then
-    return false
-  end
-
-  local review, file = current_review_file()
-  if not review then
-    vim.notify("No changed file selected", vim.log.levels.WARN)
-    return true
-  end
-
-  local path = review.root .. "/" .. file.path
-  local model = review.model
-  local cursor = api.nvim_win_get_cursor(review.win)
-  local view = api.nvim_win_call(review.win, vim.fn.winsaveview)
-  local info = model and model.rows[cursor[1]] or {}
-  local line, exact
-  if model then line, exact = file_position(model, cursor[1]) end
-
-  resume_bookmarks[vim.fs.normalize(path)] = {
-    tabpage = review.tabpage,
-    win = review.win,
-    selected_path = file.path,
-    cursor = cursor,
-    topline = view.topline,
-    old = info.old,
-    new = info.new,
-    panel_open = review.panel ~= nil and api.nvim_win_is_valid(review.panel.win),
-  }
-  close_review(review)
-  vim.cmd("1tabnext")
-
-  local target = require("utils.windows").leftmost_window(0, { include_opencode = true })
-  if target then
-    api.nvim_set_current_win(target)
-  end
-  vim.cmd("edit " .. vim.fn.fnameescape(path))
-
-  if line then
-    line = math.min(line, api.nvim_buf_line_count(0))
-    local text = api.nvim_buf_get_lines(0, line - 1, line, false)[1] or ""
-    local col = math.min(exact and cursor[2] or 0, #text)
-    pcall(api.nvim_win_set_cursor, 0, { line, col })
-    vim.cmd("normal! zvzz")
-  end
-  return true
-end
-
 function M.current_file_path()
   local review, file = current_review_file()
   if not review then
@@ -990,6 +990,7 @@ function M.start_unit()
   if not root then return false end
   root = vim.fs.normalize(vim.trim(root))
   if not capture_unit_baseline(root) then return false end
+  forget_state(root)
   for _, review in pairs(reviews) do
     if review.root == root then
       reset_unit_state(review)
@@ -1011,31 +1012,9 @@ function M.toggle()
     close_review(review)
   end
 
-  local opts
-  local current_path = api.nvim_buf_get_name(api.nvim_get_current_buf())
-  local bookmark_key = current_path ~= "" and vim.fs.normalize(current_path)
-  local bookmark = bookmark_key and resume_bookmarks[bookmark_key]
-  if bookmark then
-    opts = bookmark
-    resume_bookmarks[bookmark_key] = nil
-    local restore_tabpage = bookmark.tabpage
-    if not api.nvim_tabpage_is_valid(restore_tabpage) then
-      restore_tabpage = api.nvim_get_current_tabpage()
-    end
-    api.nvim_set_current_tabpage(restore_tabpage)
-    tabpage = restore_tabpage
-    local win = bookmark.win
-    if not (win and api.nvim_win_is_valid(win) and api.nvim_win_get_tabpage(win) == restore_tabpage) then
-      win = leftmost_non_opencode_window(restore_tabpage)
-    end
-    if win then
-      return create_review(tabpage, win, opts)
-    end
-  else
-    local win = leftmost_non_opencode_window(tabpage)
-    if win then
-      return create_review(tabpage, win)
-    end
+  local win = leftmost_non_opencode_window(tabpage)
+  if win then
+    return create_review(tabpage, win)
   end
 
   vim.notify("No non-opencode window available", vim.log.levels.WARN)
