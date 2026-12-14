@@ -2,7 +2,6 @@
   "$schema": "https://opencode.ai/config.json",
   "autoupdate": false,
   "default_agent": "plan",
-  "plugin": ["/home/tyler/.dotfiles/.config/opencode/plugins/cobuild-gate.ts"],
 
   "permission": {
     "*": "ask",

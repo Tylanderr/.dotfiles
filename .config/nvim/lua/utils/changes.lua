@@ -6,6 +6,9 @@ local reviews = {}
 -- the same repository reopens there.
 local last_state = nil
 local unit_baselines = {}
+-- Absolute path -> wall-clock time (microseconds) of the agent's first edit
+-- to that file in the current unit. Recorded even while no review is open.
+local first_edits = {}
 local namespaces = {
   diff = api.nvim_create_namespace("AgentChangesDiff"),
   syntax = api.nvim_create_namespace("AgentChangesSyntax"),
@@ -116,9 +119,32 @@ end
 
 -- Changed files ---------------------------------------------------------------
 
+-- Microsecond timestamps keep wall-clock times exact within a Lua double.
+local function now_us()
+  local sec, usec = vim.uv.gettimeofday()
+  return sec * 1e6 + usec
+end
+
+local function mtime_us(path)
+  local stat = vim.uv.fs_stat(path)
+  if not stat then return nil end
+  return stat.mtime.sec * 1e6 + math.floor(stat.mtime.nsec / 1e3)
+end
+
+local function clear_first_edits(root)
+  local prefix = root .. "/"
+  for path in pairs(first_edits) do
+    if path:sub(1, #prefix) == prefix then
+      first_edits[path] = nil
+    end
+  end
+end
+
+-- Files in the order the agent first edited them, oldest first.
 local function build_entries(files)
   local entries, ordered = {}, {}
   table.sort(files, function(a, b)
+    if a.order ~= b.order then return a.order < b.order end
     return a.path < b.path
   end)
   for _, file in ipairs(files) do
@@ -318,6 +344,10 @@ local function collect_unit_files(root)
         deletions = 0,
         old_text = before or "",
       }
+      local absolute = root .. "/" .. path
+      -- Agent edit time when known, else last modification; deleted files
+      -- without a recorded edit go last.
+      file.order = first_edits[absolute] or mtime_us(absolute) or math.huge
       if looks_binary(before) or looks_binary(after) then
         file.binary = true
       else
@@ -763,6 +793,7 @@ refresh = function(review)
   local baseline = unit_baseline(root)
   if head and vim.trim(head) ~= "" and baseline.head ~= "HEAD" and baseline.head ~= vim.trim(head) then
     unit_baselines[root] = { head = vim.trim(head), files = {} }
+    clear_first_edits(root)
     reset_unit_state(review)
     forget_state(root)
   end
@@ -958,6 +989,11 @@ local function agent_file_changed(args)
   local changed_path = properties and properties.file
   if type(changed_path) ~= "string" or changed_path == "" then return end
 
+  local absolute = changed_path:sub(1, 1) == "/" and changed_path
+    or vim.fn.getcwd() .. "/" .. changed_path
+  absolute = vim.fs.normalize(absolute)
+  first_edits[absolute] = first_edits[absolute] or now_us()
+
   for _, review in pairs(reviews) do
     update_review_for_file(review, changed_path)
   end
@@ -990,6 +1026,7 @@ function M.start_unit()
   if not root then return false end
   root = vim.fs.normalize(vim.trim(root))
   if not capture_unit_baseline(root) then return false end
+  clear_first_edits(root)
   forget_state(root)
   for _, review in pairs(reviews) do
     if review.root == root then
