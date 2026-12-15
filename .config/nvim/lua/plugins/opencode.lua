@@ -364,17 +364,86 @@ return {
       end)
     end
 
-    local expanded_width = false
+    -- Non-nil while OpenCode is fullscreen: { buf, view } of the leftmost editor window.
+    local fullscreen_saved = nil
 
-    local function toggle_window_width()
-      expanded_width = not expanded_width
-      local width = math.floor(vim.o.columns * (expanded_width and 0.7 or 0.33))
-
-      for _, win in ipairs(api.nvim_list_wins()) do
+    local function opencode_wins()
+      local wins = {}
+      for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
         local buf = api.nvim_win_get_buf(win)
         if opencode_filetypes[vim.bo[buf].filetype] then
-          pcall(api.nvim_win_set_width, win, width)
+          table.insert(wins, win)
         end
+      end
+      return wins
+    end
+
+    local function set_opencode_width(wins, width)
+      for _, win in ipairs(wins) do
+        pcall(api.nvim_win_set_width, win, width)
+      end
+    end
+
+    local function toggle_window_width()
+      local cfg = require("opencode.config")
+      local oc_wins = opencode_wins()
+
+      if not fullscreen_saved then
+        if #oc_wins == 0 then
+          vim.notify("No OpenCode windows open", vim.log.levels.WARN)
+          return
+        end
+
+        local is_oc = {}
+        for _, win in ipairs(oc_wins) do
+          is_oc[win] = true
+        end
+
+        local leftmost = require("utils.windows").leftmost_window(0, {
+          exclude = function(win) return is_oc[win] end,
+        })
+        local saved = { buf = nil, view = nil }
+        if leftmost then
+          saved.buf = api.nvim_win_get_buf(leftmost)
+          saved.view = api.nvim_win_call(leftmost, vim.fn.winsaveview)
+        end
+        fullscreen_saved = saved
+
+        for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+          if not is_oc[win] and api.nvim_win_get_config(win).relative == "" then
+            pcall(api.nvim_win_hide, win)
+          end
+        end
+
+        set_opencode_width(oc_wins, vim.o.columns)
+        return
+      end
+
+      local saved = fullscreen_saved
+      fullscreen_saved = nil
+
+      local buf = saved.buf
+      if not (buf and api.nvim_buf_is_valid(buf)) then
+        buf = api.nvim_create_buf(true, false)
+      end
+
+      local editor_side = cfg.ui.position == "left" and "right" or "left"
+      local ok, editor_win = pcall(api.nvim_open_win, buf, false, {
+        split = editor_side,
+        win = -1,
+      })
+
+      if #oc_wins > 0 then
+        set_opencode_width(oc_wins, math.floor(vim.o.columns * cfg.ui.window_width))
+      end
+
+      if ok then
+        if saved.view then
+          api.nvim_win_call(editor_win, function()
+            vim.fn.winrestview(saved.view)
+          end)
+        end
+        api.nvim_set_current_win(editor_win)
       end
     end
 

@@ -26,6 +26,9 @@ attaches automatically (file references, selections, diagnostics). Anything
 else is not approval, even if it means the same thing (`Approve`, `approved`,
 `ok`, `yes`, `lgtm`, `approve, but...`).
 
+Judge only the latest user message. Earlier user messages, including an
+`approve` sent to another agent, never combine with it.
+
 Never use the `question` tool to obtain approval.
 
 ## TERMS
@@ -138,7 +141,9 @@ statuses, and change only the entries the current action requires.
     units, numbered from `Unit 1/M`; drop the old plan's todos), show a
     compact list (one line per unit,
    plus any merges), then implement Unit 1 immediately per section 2 and gate
-   after it as usual. It covers Unit 1 only. Do not use the exception, and
+   after it as usual. It covers Unit 1 only. The gate binds this approval to
+   Unit 1 when the Unit todos are written, so edit only Unit 1's declared
+   files. Do not use the exception, and
    gate normally instead, if intake found a provisional plan, a step that
    must be split or merged, a plan/code conflict, a disallowed verification
    command, or an open question that affects behavior.
@@ -349,9 +354,12 @@ Example:
 - A `COBUILD GATE` error blocks that tool call. Stop and end the turn. Never
   try another tool or command to get around it. The error does not carry over:
   evaluate the user's next message afresh.
-  - One exception: if the error says no Unit todo exists yet, the approval is
-    still available. Record the pending Unit todos, then retry the same write
-    once in this turn.
+  - One exception: an error that does not end with "End this turn" (it says
+    the approval is still available or nothing was spent) may be corrected
+    once in this turn. For "no Unit todo exists yet", record the pending Unit
+    todos, then retry the same write. For an undeclared or wrong file, retry
+    only with the unit's declared files; never add files to the todo to get
+    around it.
 - If the user rejects a tool call, ask what should change; do not retry it.
 - After a server restart, the gate's memory is reset. The in_progress unit, or
   else the most recently completed unit, is the feedback target. If Verify was

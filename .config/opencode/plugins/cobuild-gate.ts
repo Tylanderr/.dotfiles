@@ -1,5 +1,6 @@
 import path from "node:path"
 import { statSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 
 type Todo = { id?: string; content: string; status: string; priority?: string }
 type Unit = {
@@ -59,6 +60,36 @@ function fingerprint(file: string, worktree: string): string {
 class GateRetry extends Error {}
 
 const sessions = new Map<string, SessionGate>()
+
+const readOnlyTools = new Set(["read", "glob", "grep", "list", "todoread", "webfetch", "websearch", "skill"])
+const writeTools = new Set(["edit", "write", "apply_patch"])
+
+// Files whose content opencode captures at load: this plugin, the agent
+// prompts, and the config that references them.
+const watchedFiles: string[] = (() => {
+  try {
+    const self = fileURLToPath(import.meta.url)
+    const root = path.resolve(path.dirname(self), "..")
+    return [self, path.join(root, "prompts", "cobuild.txt"), path.join(root, "prompts", "coworker.txt"), path.join(root, "opencode.json")]
+  } catch {
+    return []
+  }
+})()
+
+function currentMtime(file: string): number | undefined {
+  try {
+    return statSync(file).mtimeMs
+  } catch {
+    return undefined
+  }
+}
+
+const loadedMtimes = new Map(watchedFiles.map((file) => [file, currentMtime(file)]))
+const staleWarnings = new Set<string>()
+
+function staleFiles(): string[] {
+  return watchedFiles.filter((file) => currentMtime(file) !== loadedMtimes.get(file))
+}
 
 function gate(sessionID: string): SessionGate {
   let state = sessions.get(sessionID)
@@ -284,8 +315,14 @@ async function refreshTodos(state: SessionGate, client: any, sessionID: string, 
   state.todos = response.data.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
 }
 
-// True when the latest assistant message is a coworker plan ending with the
-// CoBuild handoff line. Failures mean "no", keeping the verification behavior.
+// The CoBuild handoff line, tolerating Markdown emphasis, code spans, and
+// curly quotes around the words.
+const handoffLine = /Switch[\s*_`]+to[\s*_`]+CoBuild[\s*_`]+and[\s*_`]+send[\s*_`]+exactly[\s*_`]+["'\u201c\u201d*_`]*approve\b/i
+
+// True when the latest assistant message with text is a coworker plan ending
+// with the CoBuild handoff line. Assistant messages without text (aborted or
+// empty replies, e.g. to an "approve" sent to coworker by mistake) are
+// skipped. Failures mean "no", keeping the verification behavior.
 async function latestAssistantIsCoworkerPlan(client: any, sessionID: string): Promise<boolean> {
   try {
     const response = await client.session.messages({ path: { id: sessionID } })
@@ -294,12 +331,13 @@ async function latestAssistantIsCoworkerPlan(client: any, sessionID: string): Pr
     for (let index = rows.length - 1; index >= 0; index -= 1) {
       const info = rows[index]?.info
       if (info?.role !== "assistant") continue
-      if ((info.agent ?? info.mode) !== "coworker") return false
       const text = (rows[index].parts ?? [])
-        .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+        .filter((part: any) => part?.type === "text" && typeof part.text === "string" && part.synthetic !== true)
         .map((part: any) => part.text)
         .join("\n")
-      return /Switch to CoBuild and send\s+exactly\s+"approve"/.test(text)
+      if (!text.trim()) continue
+      if ((info.agent ?? info.mode) !== "coworker") return false
+      return handoffLine.test(text)
     }
   } catch {
     // fall through
@@ -397,11 +435,48 @@ function mutatingPaths(tool: string, args: any, directory: string, worktree: str
   }
 }
 
-const plugin = async ({ directory, worktree, client }: { directory: string; worktree: string; client: any }) => ({
+const plugin = async ({ directory, worktree, client }: { directory: string; worktree: string; client: any }) => {
+  // One line per gate decision in opencode.log (service=cobuild-gate).
+  const log = (level: "debug" | "info" | "warn" | "error", message: string, extra: Record<string, unknown> = {}) => {
+    try {
+      const result = client?.app?.log?.({ body: { service: "cobuild-gate", level, message, extra } })
+      if (result && typeof result.catch === "function") result.catch(() => {})
+    } catch {
+      // logging must never affect the gate
+    }
+  }
+
+  // opencode reads plugins and agent prompts once per project instance, so
+  // edits made while it runs are silently ignored until a restart.
+  const warnIfStale = (sessionID: string) => {
+    const changed = staleFiles()
+    if (changed.length === 0) return
+    const key = `${sessionID}:${changed.map((file) => `${file}@${currentMtime(file)}`).join(",")}`
+    if (staleWarnings.has(key)) return
+    staleWarnings.add(key)
+    const names = changed.map((file) => path.basename(file)).join(", ")
+    log("warn", "gate files changed since load", { files: changed })
+    try {
+      const result = client?.tui?.showToast?.({
+        body: {
+          title: "CoBuild gate is stale",
+          message: `${names} changed since opencode loaded it. Restart opencode to use the new version.`,
+          variant: "warning",
+          duration: 10000,
+        },
+      })
+      if (result && typeof result.catch === "function") result.catch(() => {})
+    } catch {
+      // toast is best effort
+    }
+  }
+
+  return {
   "chat.message": async (input: any, output: any) => {
     const state = gate(input.sessionID)
     state.agent = input.agent
     state.planHandoff = false
+    if (input.agent === "cobuild" || input.agent === "coworker") warnIfStale(input.sessionID)
     if (input.agent !== "cobuild") {
       state.approvalAvailable = false
       state.feedbackRevisionAvailable = false
@@ -418,9 +493,11 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       state.approvalAvailable = false
       state.feedbackRevisionAvailable = false
       state.todoLoadFailed = false
+      let branch = "ignored"
+      let currentPhase: ReturnType<typeof phase> | undefined
       try {
         await refreshTodos(state, client, input.sessionID, true)
-        const currentPhase = phase(state.todos)
+        currentPhase = phase(state.todos)
         const handoff = currentPhase === "none" || currentPhase === "done" ||
           ((currentPhase === "ready" || currentPhase === "verify") &&
             await latestAssistantIsCoworkerPlan(client, input.sessionID))
@@ -436,14 +513,19 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
           state.verifyDirty = false
           state.verificationTestEdits.clear()
           state.planHandoff = currentPhase !== "none"
+          branch = "handoff"
         } else if (currentPhase === "implement" || currentPhase === "repair") {
           const next = nextTodoUnit(state, worktree)
           if (next) {
-            if (currentPhase === "repair" && !isRepair({ id: next.id, content: next.content, status: "pending" })) return
-            next.approved = true
-            state.unit = next
-            state.approvalAvailable = true
-            state.verificationRequested = false
+            if (currentPhase === "repair" && !isRepair({ id: next.id, content: next.content, status: "pending" })) {
+              branch = "repair-phase without pending Repair"
+            } else {
+              next.approved = true
+              state.unit = next
+              state.approvalAvailable = true
+              state.verificationRequested = false
+              branch = "unit"
+            }
           }
         } else if (currentPhase === "ready" || currentPhase === "verify") {
           const completedRepair = currentPhase === "verify" && state.unit &&
@@ -455,6 +537,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
           state.verifyActive = true
           state.verifyAuthorized = true
           state.verificationRequested = true
+          branch = "verify"
         } else {
           state.unit = undefined
           state.verifyActive = false
@@ -463,7 +546,17 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         }
       } catch {
         state.todoLoadFailed = true
+        branch = "todo load failed"
       }
+      log("info", "approve", {
+        sessionID: input.sessionID,
+        phase: currentPhase,
+        branch,
+        approvalAvailable: state.approvalAvailable,
+        unit: state.unit?.label,
+        unitApproved: state.unit?.approved,
+        verifyAuthorized: state.verifyAuthorized,
+      })
       return
     }
 
@@ -485,6 +578,17 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       state.feedbackRevisionAvailable = false
       return
     }
+    // After Verify completes, further work is a new ad-hoc plan (section 1b),
+    // never a feedback revision of a finished unit.
+    if (phase(state.todos) === "done") {
+      state.unit = undefined
+      state.feedbackRevisionAvailable = false
+      return
+    }
+    // A unit that was approved but never written (e.g. an approve whose
+    // writes were all blocked) is not a feedback target; the approval lapses
+    // with this message and the target is recomputed from the todo list.
+    if (state.unit && state.unit.open && state.unit.written.size === 0) state.unit = undefined
     if (!state.unit || !state.unit.open) {
       state.unit = feedbackTodoUnit(state, worktree)
     }
@@ -513,8 +617,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     const state = gate(input.sessionID)
     if (state.agent !== "cobuild") return
 
-    const readOnly = new Set(["read", "glob", "grep", "list", "webfetch", "websearch", "skill"])
-    if (readOnly.has(input.tool)) return
+    if (readOnlyTools.has(input.tool)) return
 
     if (input.tool === "todowrite") {
       if (Array.isArray(output.args?.todos)) {
@@ -611,16 +714,20 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         if (pending.approvalAvailable) state.approvalAvailable = true
       }
 
+      // Only a write that passes every check spends an approval. Blocks before
+      // that point leave it intact, so a corrected retry in this turn works.
+      if (!writeTools.has(input.tool)) {
+        throw new GateRetry(`the ${input.tool} tool is not available to CoBuild; use read, glob, or grep to inspect and edit, write, or apply_patch for the unit's declared files. Nothing was spent; any "approve" is still available`)
+      }
       const approvedThisTurn = state.approvalAvailable
       const priorUnitApproved = state.unit?.approved ?? false
       const priorFeedbackAvailable = state.feedbackRevisionAvailable
-      state.approvalAvailable = false
       if (state.todoLoadFailed) throw new Error("could not reload the session todo list; send a fresh exact approve or feedback message to retry")
 
       const paths = mutatingPaths(input.tool, output.args, directory, worktree)
-      if (!paths) throw new Error("could not resolve all write paths inside the repository")
+      if (!paths) throw new GateRetry('could not resolve all write paths inside the repository; use paths inside the worktree and retry. Nothing was spent; any "approve" is still available')
       const targets = [...new Set(paths)]
-      if (targets.length === 0) throw new Error("could not determine which file this write changes")
+      if (targets.length === 0) throw new GateRetry('could not determine which file this write changes; retry with an explicit file. Nothing was spent; any "approve" is still available')
       const currentPhase = phase(state.todos)
       if (currentPhase === "verify" || (currentPhase === "ready" && state.verifyActive)) {
         if (!state.verifyAuthorized) throw new Error('a fresh exact "approve" is required before automatic verification repairs')
@@ -637,19 +744,23 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       if (!state.unit) {
         if (!approvedThisTurn) throw new Error('no unused exact "approve" authorizes a write')
         await refreshTodos(state, client, input.sessionID)
-        const next = nextTodoUnit(state, worktree)
-        if (!next) {
-          // Nothing was authorized yet, so the approval is not spent: the agent
-          // records the Unit todo and retries the write.
-          state.approvalAvailable = true
-          throw new GateRetry('no Unit todo exists yet. Record the pending Unit todo (Unit N/M — path[, path]: symbol — description) with todowrite, then retry this write in this turn; the "approve" is still available')
+        // A parallel write may have bound the unit while this one awaited.
+        if (!state.unit) {
+          const next = nextTodoUnit(state, worktree)
+          if (!next) {
+            // Nothing was authorized yet, so the approval is not spent: the
+            // agent records the Unit todo and retries the write.
+            throw new GateRetry('no Unit todo exists yet. Record the pending Unit todo (Unit N/M — path[, path]: symbol — description) with todowrite, then retry this write in this turn; the "approve" is still available')
+          }
+          if (next.invalid) throw new Error(next.invalid)
+          if (next.files.length && targets.some((file) => !next.files.includes(file))) {
+            throw new GateRetry(`the next pending unit is ${next.label}, which may change only ${fileList(next.files)}. Retry with one of those files; the "approve" is still available`)
+          }
+          // Transfer the approval to the unit, as a todowrite would have.
+          next.approved = true
+          state.unit = next
+          state.approvalAvailable = false
         }
-        if (next.invalid) throw new Error(next.invalid)
-        if (next.files.length && targets.some((file) => !next.files.includes(file))) {
-          throw new Error(`the next pending unit is ${next.label} in ${fileList(next.files)}`)
-        }
-        state.unit = next
-        state.approvalAvailable = false
       } else if (!state.unit.open) {
         throw new Error("the current unit is complete; wait for a fresh exact user approval")
       }
@@ -665,7 +776,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       }
       const undeclared = targets.filter((file) => !unit.files.includes(file))
       if (undeclared.length) {
-        throw new Error(`${fileList(undeclared)} is not declared for ${unit.label}; only ${fileList(unit.files)} may change`)
+        throw new GateRetry(`${fileList(undeclared)} is not declared for ${unit.label}; only ${fileList(unit.files)} may change. Retry with a declared file, or if this unit really needs that file, report it and end the turn. Nothing was spent`)
       }
       if (!approvedThisTurn && !unit.approved && !state.feedbackRevisionAvailable && unit.written.size === 0) {
         throw new Error('a fresh exact "approve" or feedback message is required before writing')
@@ -685,11 +796,22 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         feedbackRevisionAvailable: priorFeedbackAvailable,
       })
       for (const file of targets) unit.written.add(file)
+      state.approvalAvailable = false
       state.unit.approved = false
       if (!state.unit.feedbackRevision) state.feedbackRevisionAvailable = false
     } catch (error) {
-      if (error instanceof GateRetry) throw new Error(`COBUILD GATE: ${error.message}.`)
-      throw new Error(`COBUILD GATE: ${error instanceof Error ? error.message : String(error)}. End this turn. A new exact "approve" or feedback message may retry.`)
+      const message = error instanceof Error ? error.message : String(error)
+      log("warn", "gate blocked tool", {
+        tool: input.tool,
+        reason: message,
+        retry: error instanceof GateRetry,
+        phase: phase(state.todos),
+        approvalAvailable: state.approvalAvailable,
+        unit: state.unit?.label,
+        unitApproved: state.unit?.approved,
+      })
+      if (error instanceof GateRetry) throw new Error(`COBUILD GATE: ${message}.`)
+      throw new Error(`COBUILD GATE: ${message}. End this turn. A new exact "approve" or feedback message may retry.`)
     }
   },
 
@@ -701,6 +823,19 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
 
     if (input.tool === "todowrite" && Array.isArray(input.args?.todos)) {
       state.todos = input.args.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
+      // A plan-handoff approve is a session-wide flag until Unit todos exist.
+      // Once they do, bind it to Unit 1 like a normal unit approval, so it
+      // survives a blocked write and only a successful write spends it.
+      if (state.approvalAvailable && !state.unit && phase(state.todos) === "implement" &&
+        !state.todos.some((todo) => isGated(todo) && todo.status === "completed")) {
+        const next = nextTodoUnit(state, worktree)
+        if (next && isUnit({ id: next.id, content: next.content, status: "pending" })) {
+          next.approved = true
+          state.unit = next
+          state.approvalAvailable = false
+          log("info", "handoff approval bound", { unit: next.label, files: next.files })
+        }
+      }
       const verify = currentVerify(state.todos)
       if (verify?.status === "completed") {
         const files = [...state.verificationTestEdits].sort()
@@ -747,6 +882,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         : `\n\nCOBUILD GATE: Approved write for ${unit.label} (unit files: ${fileList(unit.files)}). Further writes to these files are allowed only for this unit's change and the tests that directly cover it. When done, complete only this todo, report, and end your turn. A fresh exact "approve" is required before another unit.`
     }
   },
-})
+  }
+}
 
 export default plugin

@@ -207,8 +207,9 @@ switch agents.
 
 End every implementation plan with this line: `Switch to CoBuild and send
 exactly "approve" to approve the plan and start Unit 1.` If the user later says
-the plan is approved or asks to execute it, do not restate the plan or explain
-the read-only limits; reply with only that line.
+the plan is approved, sends `approve`, or asks to execute it, do not restate
+the plan or explain the read-only limits; reply with only that line. Never
+send an empty reply.
 
 ## RESPONSE STYLE
 
