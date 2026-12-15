@@ -52,6 +52,10 @@ function fingerprint(file: string, worktree: string): string {
   }
 }
 
+// A gate block the agent may correct and retry within the same turn, so the
+// generic "End this turn" suffix is not appended.
+class GateRetry extends Error {}
+
 const sessions = new Map<string, SessionGate>()
 
 function gate(sessionID: string): SessionGate {
@@ -139,12 +143,53 @@ function isVerify(todo: Todo): boolean {
   return /^Verify — /.test(todo.content)
 }
 
+// With several Verify todos (a completed one plus a newly requested one), the
+// open one is current; otherwise the most recent.
+function currentVerify(todos: Todo[]): Todo | undefined {
+  const verifies = todos.filter(isVerify)
+  return verifies.find((todo) => !isClosed(todo)) ?? verifies[verifies.length - 1]
+}
+
 function isClosed(todo: Todo): boolean {
   return todo.status === "completed" || todo.status === "cancelled"
 }
 
 function gatedLabel(todo: Todo): string | undefined {
   return todo.content.match(/^(Unit \d+\/\d+|Repair \d+) — /)?.[1]
+}
+
+// Todo text after its `Unit N/M — ` or `Repair N — ` label, so a renumbered
+// todo still matches its earlier entry.
+function gatedBody(content: string): string {
+  return content.replace(/^(?:Unit \d+\/\d+|Repair \d+) — /, "")
+}
+
+function sameGated(a: Todo, b: { id?: string; content: string }): boolean {
+  if (a.id && b.id && a.id === b.id) return true
+  return a.content === b.content || gatedBody(a.content) === gatedBody(b.content)
+}
+
+// A Unit or Repair may become completed only when it is the bound unit with an
+// approval, a write, or an open feedback revision behind it, or when it is the
+// next open unit and an unused approval covers it (a unit whose declared files
+// need no change). Anything else is a completion without an approved change.
+function checkCompletions(state: SessionGate, previous: Todo[], next: Todo[]): void {
+  const firstOpen = previous.find((todo) => isGated(todo) && !isClosed(todo))
+  let approvalUsed = false
+  for (const todo of next) {
+    if (!isGated(todo) || todo.status !== "completed") continue
+    const before = previous.find((candidate) => isGated(candidate) && sameGated(candidate, todo))
+    if (before?.status === "completed") continue
+    const unit = state.unit
+    if (unit && unit.open && (unit.approved || unit.written.size > 0 || unit.feedbackRevision) &&
+      sameGated(todo, { id: unit.id, content: unit.content })) continue
+    if (state.approvalAvailable && !approvalUsed && before && before === firstOpen) {
+      approvalUsed = true
+      continue
+    }
+    throw new Error(`COBUILD GATE: ${gatedLabel(todo) ?? todo.content} cannot be completed without an approved change. Leave it as it was, report, and end this turn.`)
+  }
+  if (approvalUsed) state.approvalAvailable = false
 }
 
 // Re-insert gated todos that a todowrite silently dropped (for example when
@@ -169,7 +214,7 @@ function restoreDroppedGated(previous: Todo[], next: Todo[]): Todo[] {
 
 function phase(todos: Todo[]): "none" | "implement" | "repair" | "ready" | "verify" | "done" {
   const units = todos.filter(isUnit)
-  const verify = todos.find(isVerify)
+  const verify = currentVerify(todos)
   // A Verify todo without Units (e.g. units dropped from the list) still
   // defines the verification phase rather than disabling the gate state.
   if (units.length === 0 && !verify) return "none"
@@ -446,6 +491,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         }
         const restored = restoreDroppedGated(state.todos, output.args.todos as Todo[])
         if (restored !== output.args.todos) output.args.todos.splice(0, output.args.todos.length, ...restored)
+        checkCompletions(state, state.todos, output.args.todos as Todo[])
       }
       if (state.unit && Array.isArray(output.args?.todos)) {
         const currentIndex = todoPosition(output.args.todos, state.unit)
@@ -458,8 +504,8 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       }
       if (Array.isArray(output.args?.todos)) {
         const todos = output.args.todos as Todo[]
-        const verify = todos.find(isVerify)
-        const existingVerify = state.todos.find(isVerify)
+        const verify = currentVerify(todos)
+        const existingVerify = currentVerify(state.todos)
         if (verify?.status === "in_progress" && existingVerify?.status === "completed") {
           throw new Error("a completed Verify todo cannot be reopened; report the new verification request instead")
         }
@@ -541,7 +587,12 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         if (!approvedThisTurn) throw new Error('no unused exact "approve" authorizes a write')
         await refreshTodos(state, client, input.sessionID)
         const next = nextTodoUnit(state, worktree)
-        if (!next) throw new Error("there is no pending todo unit to authorize")
+        if (!next) {
+          // Nothing was authorized yet, so the approval is not spent: the agent
+          // records the Unit todo and retries the write.
+          state.approvalAvailable = true
+          throw new GateRetry('no Unit todo exists yet. Record the pending Unit todo (Unit N/M — path[, path]: symbol — description) with todowrite, then retry this write in this turn; the "approve" is still available')
+        }
         if (next.invalid) throw new Error(next.invalid)
         if (next.files.length && targets.some((file) => !next.files.includes(file))) {
           throw new Error(`the next pending unit is ${next.label} in ${fileList(next.files)}`)
@@ -586,6 +637,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       state.unit.approved = false
       if (!state.unit.feedbackRevision) state.feedbackRevisionAvailable = false
     } catch (error) {
+      if (error instanceof GateRetry) throw new Error(`COBUILD GATE: ${error.message}.`)
       throw new Error(`COBUILD GATE: ${error instanceof Error ? error.message : String(error)}. End this turn. A new exact "approve" or feedback message may retry.`)
     }
   },
@@ -598,7 +650,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
 
     if (input.tool === "todowrite" && Array.isArray(input.args?.todos)) {
       state.todos = input.args.todos.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
-      const verify = state.todos.find(isVerify)
+      const verify = currentVerify(state.todos)
       if (verify?.status === "completed") {
         const files = [...state.verificationTestEdits].sort()
         output.output += `\n\nCOBUILD VERIFICATION: Verify completed. Automatic test-only edits: ${files.length ? files.join(", ") : "none"}. Include each file and its reason in the final summary.`
