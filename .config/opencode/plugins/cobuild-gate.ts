@@ -26,6 +26,8 @@ type SessionGate = {
   verifyActive: boolean
   verifyAuthorized: boolean
   verifyDirty: boolean
+  // Set by a plan-handoff approve until the first todowrite replaces the old list.
+  planHandoff: boolean
   verificationTestEdits: Set<string>
   todoLoadFailed: boolean
   todos: Todo[]
@@ -68,6 +70,7 @@ function gate(sessionID: string): SessionGate {
       verifyActive: false,
       verifyAuthorized: false,
       verifyDirty: false,
+      planHandoff: false,
       verificationTestEdits: new Set(),
       todoLoadFailed: false,
       todos: [],
@@ -281,6 +284,29 @@ async function refreshTodos(state: SessionGate, client: any, sessionID: string, 
   state.todos = response.data.map((todo: Todo) => ({ id: todo.id, content: todo.content, status: todo.status, priority: todo.priority }))
 }
 
+// True when the latest assistant message is a coworker plan ending with the
+// CoBuild handoff line. Failures mean "no", keeping the verification behavior.
+async function latestAssistantIsCoworkerPlan(client: any, sessionID: string): Promise<boolean> {
+  try {
+    const response = await client.session.messages({ path: { id: sessionID } })
+    const rows = response?.data
+    if (!Array.isArray(rows)) return false
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const info = rows[index]?.info
+      if (info?.role !== "assistant") continue
+      if ((info.agent ?? info.mode) !== "coworker") return false
+      const text = (rows[index].parts ?? [])
+        .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+        .map((part: any) => part.text)
+        .join("\n")
+      return /Switch to CoBuild and send\s+exactly\s+"approve"/.test(text)
+    }
+  } catch {
+    // fall through
+  }
+  return false
+}
+
 function patchPaths(patchText: unknown): string[] {
   if (typeof patchText !== "string") return []
   const paths: string[] = []
@@ -375,6 +401,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
   "chat.message": async (input: any, output: any) => {
     const state = gate(input.sessionID)
     state.agent = input.agent
+    state.planHandoff = false
     if (input.agent !== "cobuild") {
       state.approvalAvailable = false
       state.feedbackRevisionAvailable = false
@@ -394,12 +421,21 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       try {
         await refreshTodos(state, client, input.sessionID, true)
         const currentPhase = phase(state.todos)
-        if (currentPhase === "none") {
+        const handoff = currentPhase === "none" || currentPhase === "done" ||
+          ((currentPhase === "ready" || currentPhase === "verify") &&
+            await latestAssistantIsCoworkerPlan(client, input.sessionID))
+        if (handoff) {
           // Plan handoff: this approve covers the plan and Unit 1. The first
-          // write is validated against the Unit todo created this turn.
+          // write is validated against the Unit todo created this turn. A
+          // finished or abandoned earlier plan is replaced by the new list.
           state.unit = undefined
           state.approvalAvailable = true
           state.verificationRequested = false
+          state.verifyActive = false
+          state.verifyAuthorized = false
+          state.verifyDirty = false
+          state.verificationTestEdits.clear()
+          state.planHandoff = currentPhase !== "none"
         } else if (currentPhase === "implement" || currentPhase === "repair") {
           const next = nextTodoUnit(state, worktree)
           if (next) {
@@ -489,9 +525,24 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
             // Without the previous list there is nothing to restore.
           }
         }
-        const restored = restoreDroppedGated(state.todos, output.args.todos as Todo[])
-        if (restored !== output.args.todos) output.args.todos.splice(0, output.args.todos.length, ...restored)
-        checkCompletions(state, state.todos, output.args.todos as Todo[])
+        const incoming = output.args.todos as Todo[]
+        const replacing = state.planHandoff && incoming.some((todo) => isUnit(todo) && !isClosed(todo))
+        if (replacing) {
+          // New plan after a finished/abandoned one: the new list stands alone,
+          // so old Units, Repairs, and Verify are neither restored nor kept.
+          const old = state.todos
+          const stale = (todo: Todo) => (isGated(todo) || isVerify(todo)) &&
+            old.some((before) => (isGated(before) || isVerify(before)) &&
+              ((before.id && before.id === todo.id) || before.content === todo.content))
+          const kept = incoming.filter((todo) => !stale(todo))
+          incoming.splice(0, incoming.length, ...kept)
+          state.planHandoff = false
+          state.todos = []
+        } else {
+          const restored = restoreDroppedGated(state.todos, incoming)
+          if (restored !== incoming) incoming.splice(0, incoming.length, ...restored)
+          checkCompletions(state, state.todos, incoming)
+        }
       }
       if (state.unit && Array.isArray(output.args?.todos)) {
         const currentIndex = todoPosition(output.args.todos, state.unit)

@@ -129,9 +129,14 @@ statuses, and change only the entries the current action requires.
 7. Gate. Approval starts Unit 1.
 
    Exception (plan handoff): if this turn's user message is the exact
-   `approve` and no Unit todos existed before this turn, that `approve` is
+   `approve` and either no Unit todos existed before this turn, the current
+    Verify todo is completed, or the approve follows a fresh coworker plan
+    (ending with the "Switch to CoBuild" line) while an older plan's todos
+    remain, that `approve` is
    both the plan approval and the Unit 1 approval. Do steps 1-5, writing the
-   Unit todos before the first edit, show a compact list (one line per unit,
+       Unit todos before the first edit (a new list containing only the new
+    units, numbered from `Unit 1/M`; drop the old plan's todos), show a
+    compact list (one line per unit,
    plus any merges), then implement Unit 1 immediately per section 2 and gate
    after it as usual. It covers Unit 1 only. Do not use the exception, and
    gate normally instead, if intake found a provisional plan, a step that

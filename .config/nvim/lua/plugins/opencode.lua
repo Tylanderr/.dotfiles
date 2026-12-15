@@ -483,10 +483,10 @@ return {
 
       context = {
         current_file = {
-          enabled = true,
+          enabled = false,
         },
         diagnostics = {
-          enabled = true,
+          enabled = false,
         },
         selection = {
           enabled = false,
