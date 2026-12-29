@@ -226,6 +226,7 @@
           "git show *": "allow",
           "git branch --show-current": "allow",
           "git rev-parse *": "allow",
+          "git rm *": "allow",
           "mvn test": "allow",
           "mvn test *": "allow",
           "mvn -Dtest=* test": "allow",
@@ -369,7 +370,8 @@
           "git clean *": "deny",
           "git rebase *": "deny",
           "git merge *": "deny",
-          "git cherry-pick *": "deny"
+          "git cherry-pick *": "deny",
+          "git rm deployment/*": "allow"
         }
       }
     }

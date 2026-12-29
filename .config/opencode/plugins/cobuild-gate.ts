@@ -423,6 +423,29 @@ function safeVerificationCommand(command: unknown): boolean {
   return isVerificationCommand(value)
 }
 
+// Paths removed by a plain `git rm [--cached] [-q] [--] <file>...` command, or
+// undefined when the command is not that form. No recursion, force, globs,
+// quoting, or shell syntax, so every target is one explicit repository file.
+function gitRmPaths(command: unknown, directory: string, worktree: string): string[] | undefined {
+  if (typeof command !== "string" || /[;|<>`\n\r]|&&|\|\||\$\(|\$\{/.test(command)) return undefined
+  const tokens = command.trim().split(/\s+/)
+  if (tokens[0] !== "git" || tokens[1] !== "rm") return undefined
+  const files: string[] = []
+  let flagsDone = false
+  for (const token of tokens.slice(2)) {
+    if (!flagsDone && token === "--") {
+      flagsDone = true
+      continue
+    }
+    if (!flagsDone && (token === "--cached" || token === "-q")) continue
+    if (!/^[\w./@+-]+$/.test(token) || token.startsWith("-")) return undefined
+    const file = repositoryPath(token, directory, worktree)
+    if (!file) return undefined
+    files.push(file)
+  }
+  return files.length ? files : undefined
+}
+
 function mutatingPaths(tool: string, args: any, directory: string, worktree: string): string[] | undefined {
   if (tool === "edit" || tool === "write") {
     const file = repositoryPath(args?.filePath, directory, worktree)
@@ -688,7 +711,9 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
     }
 
     try {
-      if (input.tool === "bash") {
+      // A `git rm` of explicit files is gated exactly like a write to them.
+      const gitRm = input.tool === "bash" ? gitRmPaths(output.args?.command, directory, worktree) : undefined
+      if (input.tool === "bash" && !gitRm) {
         const verificationPhase = phase(state.todos) === "verify" || (phase(state.todos) === "ready" && state.verifyActive)
         const verificationAllowed = state.verifyAuthorized && verificationPhase
         const preapprovalCheck = state.verificationRequested && !verificationPhase
@@ -716,7 +741,7 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
 
       // Only a write that passes every check spends an approval. Blocks before
       // that point leave it intact, so a corrected retry in this turn works.
-      if (!writeTools.has(input.tool)) {
+      if (!writeTools.has(input.tool) && !gitRm) {
         throw new GateRetry(`the ${input.tool} tool is not available to CoBuild; use read, glob, or grep to inspect and edit, write, or apply_patch for the unit's declared files. Nothing was spent; any "approve" is still available`)
       }
       const approvedThisTurn = state.approvalAvailable
@@ -724,13 +749,14 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
       const priorFeedbackAvailable = state.feedbackRevisionAvailable
       if (state.todoLoadFailed) throw new Error("could not reload the session todo list; send a fresh exact approve or feedback message to retry")
 
-      const paths = mutatingPaths(input.tool, output.args, directory, worktree)
+      const paths = gitRm ?? mutatingPaths(input.tool, output.args, directory, worktree)
       if (!paths) throw new GateRetry('could not resolve all write paths inside the repository; use paths inside the worktree and retry. Nothing was spent; any "approve" is still available')
       const targets = [...new Set(paths)]
       if (targets.length === 0) throw new GateRetry('could not determine which file this write changes; retry with an explicit file. Nothing was spent; any "approve" is still available')
       const currentPhase = phase(state.todos)
       if (currentPhase === "verify" || (currentPhase === "ready" && state.verifyActive)) {
         if (!state.verifyAuthorized) throw new Error('a fresh exact "approve" is required before automatic verification repairs')
+        if (gitRm) throw new Error("git rm is not available during verification; create an approved Repair todo")
         if (paths.length !== 1) throw new Error("an automatic test-only repair may change exactly one file per write")
         if (input.tool !== "edit" && input.tool !== "write" && input.tool !== "apply_patch") throw new Error("only edit, write, or apply_patch may make an automatic test-only repair")
         if (deletesFile(input.tool, output.args)) throw new Error("automatic verification repairs may not delete files; create an approved Repair todo")
@@ -875,7 +901,8 @@ const plugin = async ({ directory, worktree, client }: { directory: string; work
         state.unit.approved = false
       }
     }
-    if (["edit", "write", "apply_patch"].includes(input.tool)) {
+    if (["edit", "write", "apply_patch"].includes(input.tool) ||
+      (input.tool === "bash" && gitRmPaths(input.args?.command, directory, worktree))) {
       const unit = state.unit
       output.output += unit.feedbackRevision
         ? `\n\nCOBUILD GATE: Revision edit for ${unit.label} (unit files: ${fileList(unit.files)}). Continue only revisions to this unit within its declared files. You may make additional edits for this feedback; when done, complete only this todo, report, and end your turn. A fresh exact "approve" is required before another unit.`

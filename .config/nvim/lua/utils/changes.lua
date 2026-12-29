@@ -813,7 +813,7 @@ refresh = function(review)
 
   for _, file in ipairs(files) do
     if review.snapshots[file.path] == nil then
-      review.snapshots[file.path] = read_file(root .. "/" .. file.path) or ""
+      review.snapshots[file.path] = read_file(root .. "/" .. file.path) or false
     end
   end
 
@@ -971,11 +971,11 @@ local function update_review_for_file(review, changed_path)
   if absolute:sub(1, #prefix) ~= prefix then return end
 
   local path = absolute:sub(#prefix + 1)
-  local current_text = read_file(absolute) or ""
+  local current_text = read_file(absolute) or false
   local previous_text = review.snapshots[path]
   if previous_text == nil then
     -- The file had no change in this unit yet; its prior state is the baseline.
-    previous_text = baseline_text(root, path) or ""
+    previous_text = baseline_text(root, path)
   end
   if previous_text == current_text then return end
 
@@ -1003,6 +1003,39 @@ api.nvim_create_autocmd("User", {
   pattern = { "OpencodeEvent:file.edited", "OpencodeEvent:file.watcher.updated" },
   group = api.nvim_create_augroup("AgentChangesAgentEdits", { clear = true }),
   callback = agent_file_changed,
+})
+
+-- Shell tools (e.g. `git rm`) and session completion don't always produce
+-- per-file events, so also refresh once the agent's work settles.
+local refresh_timer
+local function schedule_refresh_all()
+  if refresh_timer then refresh_timer:stop() else refresh_timer = vim.uv.new_timer() end
+  refresh_timer:start(150, 0, vim.schedule_wrap(function()
+    for _, review in pairs(reviews) do
+      if is_current_review(review) and not review.suspended then
+        refresh(review)
+      end
+    end
+  end))
+end
+
+local refresh_group = api.nvim_create_augroup("AgentChangesSettledRefresh", { clear = true })
+api.nvim_create_autocmd("User", {
+  pattern = "OpencodeEvent:session.idle",
+  group = refresh_group,
+  callback = schedule_refresh_all,
+})
+api.nvim_create_autocmd("User", {
+  pattern = "OpencodeEvent:message.part.updated",
+  group = refresh_group,
+  callback = function(args)
+    local event = args.data and args.data.event
+    local part = event and event.properties and event.properties.part
+    if type(part) == "table" and part.type == "tool" and part.tool == "bash"
+        and type(part.state) == "table" and part.state.status == "completed" then
+      schedule_refresh_all()
+    end
+  end,
 })
 
 local function current_review_file()
