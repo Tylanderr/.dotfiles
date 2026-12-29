@@ -576,12 +576,18 @@ return {
           ["<leader>on"] = { start_new_session },
           ["<leader>ov"] = { paste_image },
           ["<leader>ods"] = false,
+          ["<leader>otr"] = false,
+          ["<leader>ott"] = false,
+          ["<leader>otm"] = false,
         },
 
         input_window = {
           ["j"] = { function() vim.cmd("normal! gj") end, mode = "n" },
           ["k"] = { function() vim.cmd("normal! gk") end, mode = "n" },
           ["<leader>ods"] = false,
+          ["<leader>otr"] = false,
+          ["<leader>ott"] = false,
+          ["<leader>otm"] = false,
           ["<M-m>"] = false,
           ["<S-tab>"] = { switch_mode_with_profile, mode = { "n" } },
           ["<C-c>"] = {
@@ -596,6 +602,9 @@ return {
         },
         output_window = {
           ["<leader>ods"] = false,
+          ["<leader>otr"] = false,
+          ["<leader>ott"] = false,
+          ["<leader>otm"] = false,
           ["j"] = { function() vim.cmd("normal! gj") end, mode = "n" },
           ["k"] = { function() vim.cmd("normal! gk") end, mode = "n" },
         },
