@@ -423,21 +423,23 @@ function safeVerificationCommand(command: unknown): boolean {
   return isVerificationCommand(value)
 }
 
-// Paths removed by a plain `git rm [--cached] [-q] [--] <file>...` command, or
+// Paths removed by a plain `git rm [--cached] [-q] [--] <file>...` or
+// `rm [-f] [--] <file>...` (directory limit enforced by rm-guard.ts) command, or
 // undefined when the command is not that form. No recursion, force, globs,
 // quoting, or shell syntax, so every target is one explicit repository file.
 function gitRmPaths(command: unknown, directory: string, worktree: string): string[] | undefined {
   if (typeof command !== "string" || /[;|<>`\n\r]|&&|\|\||\$\(|\$\{/.test(command)) return undefined
   const tokens = command.trim().split(/\s+/)
-  if (tokens[0] !== "git" || tokens[1] !== "rm") return undefined
+  const plainRm = tokens[0] === "rm"
+  if (!plainRm && (tokens[0] !== "git" || tokens[1] !== "rm")) return undefined
   const files: string[] = []
   let flagsDone = false
-  for (const token of tokens.slice(2)) {
+  for (const token of tokens.slice(plainRm ? 1 : 2)) {
     if (!flagsDone && token === "--") {
       flagsDone = true
       continue
     }
-    if (!flagsDone && (token === "--cached" || token === "-q")) continue
+    if (!flagsDone && (plainRm ? token === "-f" : token === "--cached" || token === "-q")) continue
     if (!/^[\w./@+-]+$/.test(token) || token.startsWith("-")) return undefined
     const file = repositoryPath(token, directory, worktree)
     if (!file) return undefined

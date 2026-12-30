@@ -137,7 +137,8 @@
           "git commit": "allow",
           "git commit *": "allow",
           "git push": "deny",
-          "git push *": "deny"
+          "git push *": "deny",
+          "rm *": "allow"
         }
       }
     },
@@ -347,7 +348,7 @@
           "npx *": "deny",
           "npm exec": "deny",
           "npm exec *": "deny",
-          "rm *": "deny",
+          "rm *": "allow",
           "perl *": "deny",
           "sed *": "deny",
           "ruby *": "deny",
